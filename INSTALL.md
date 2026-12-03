@@ -84,6 +84,13 @@ sudo dnf install python3-qt5-devel python3-rdflib \
   qt5-devel fluidsynth-devel libsndfile-devel
 ```
 
+Under openSUSE, you can use the following command instead:
+```
+sudo zypper install python3-qt5 python3-rdflib python3-qt5-devel \
+  file-devel liblo-devel alsa-devel libpulse-devel libX11-devel libXcursor-devel libXext-devel \
+  libqt5-qtbase-devel fluidsynth-devel
+```
+
 ## BUILD BRIDGES (Experimental)
 
 Carla can make use of plugin bridges to load additional plugin types.
