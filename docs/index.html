@@ -1,529 +1,236 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Franca — Rack-based audio plugin host for Linux</title>
-  <meta
-    name="description"
-    content="Franca is an open-source, rack-based audio plugin host for Linux, forked from Carla, for systemwide audio processing over PipeWire and JACK."
-  />
-  <link rel="icon" type="image/png" href="assets/franca.png" />
-  <link rel="stylesheet" href="style.css" />
-  <script>
-    (function () {
-      var saved = localStorage.getItem('franca-theme');
-      if (saved === 'light' || saved === 'dark') {
-        document.documentElement.setAttribute('data-theme', saved);
-      }
-    })();
-  </script>
-</head>
-<body id="top">
-  <a class="skip-link" href="#content">Skip to content</a>
-
-  <header class="site-header">
-    <div class="container nav-bar">
-      <a class="brand" href="#top">
-        <img src="assets/franca.png" alt="" width="22" height="22" />
-        <span>Franca</span>
-      </a>
-
-      <div class="nav-group">
-        <nav aria-label="Primary">
-          <ul class="nav-links">
-            <li><a href="https://github.com/D35P4C1T0/Franca/blob/main/INSTALL.md">Documentation</a></li>
-            <li><a href="https://github.com/D35P4C1T0/Franca">Source</a></li>
-            <li><a href="#install">Installation</a></li>
-          </ul>
-        </nav>
-
-        <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch colour theme">
-          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
-          <span id="theme-label">Theme</span>
-        </button>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Franca — Rack-based audio plugin host for Linux</title>
+    <meta
+      name="description"
+      content="Franca is an open-source, rack-based audio plugin host for Linux, forked from Carla, for systemwide audio processing over PipeWire and JACK."
+    />
+    <link rel="icon" type="image/png" href="assets/franca.png" />
+    <link rel="stylesheet" href="style.css?v=studio" />
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#content">Skip to content</a>
+    <nav class="wrap">
+      <a class="brand" href="#top"
+        ><svg
+          viewBox="0 0 36 36"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="5"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M6 31V11a6 6 0 0 1 6-6h17M6 18h16" />
+          <circle cx="29" cy="5" r="2" />
+          <circle cx="22" cy="18" r="2" />
+        </svg>
+        Franca</a
+      >
+      <div class="links">
+        <a class="extra" href="#features">Features</a
+        ><a href="https://github.com/D35P4C1T0/Franca">GitHub ↗</a
+        ><a class="navcta" href="#install">Download</a>
       </div>
-    </div>
-  </header>
-
-  <main id="content">
-    <!-- Introduction -->
-    <section class="intro" aria-labelledby="project-title">
-      <div class="container intro-grid">
-        <div>
-          <div class="title-lockup">
-            <h1 id="project-title">Franca</h1>
-            <span class="version-tag" title="Current development version">
-              <span class="led" aria-hidden="true"></span>
-              v2.7.0
-            </span>
-          </div>
-
-          <p class="lead">
-            A rack-based audio plugin host for Linux. Load your plugins, arrange a signal chain and process
-            system audio through PipeWire or JACK without running a DAW.
+    </nav>
+    <main id="content">
+      <section class="hero">
+        <canvas aria-hidden="true"></canvas>
+        <div class="wrap">
+          <div class="mono tag">Franca 2.7.0 &nbsp; / &nbsp; Linux audio host</div>
+          <h1>Your sound.<br /><em>Your chain.</em></h1>
+          <p>
+            Run your favorite plugins across your Linux desktop. Shape your mic, route audio and monitor
+            levels without opening a DAW.
           </p>
-          <p class="lead-sub">
-            Forked from <a href="https://github.com/falkTX/Carla">Carla</a>, keeping its audio engine and
-            plugin bridges while introducing a native Rust and Qt&nbsp;6 / KDE Kirigami interface.
-          </p>
-
           <div class="actions">
-            <a class="btn-primary" href="#install">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5"></polyline>
-                <line x1="12" y1="19" x2="20" y2="19"></line>
-              </svg>
-              Build from source
-            </a>
-            <a class="link-secondary" href="https://github.com/D35P4C1T0/Franca">Source code on GitHub</a>
+            <a class="btn" href="#install"
+              >Get Franca
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
+            ><a href="#features">Explore the rack ↓</a>
           </div>
         </div>
-
-        <dl class="spec-list" aria-label="Technical specifications">
-          <div class="spec-row">
-            <dt>Platform</dt>
-            <dd>Linux (Arch / KDE Plasma)</dd>
-          </div>
-          <div class="spec-row">
-            <dt>Interface</dt>
-            <dd>Rust + Qt 6 / Kirigami</dd>
-          </div>
-          <div class="spec-row">
-            <dt>Routing</dt>
-            <dd>PipeWire / JACK, ALSA, Pulse</dd>
-          </div>
-          <div class="spec-row">
-            <dt>Formats</dt>
-            <dd>LV2, VST3, VST2, CLAP, LADSPA, DSSI, JSFX, SF2/SFZ</dd>
-          </div>
-          <div class="spec-row">
-            <dt>Projects</dt>
-            <dd>.carxp &amp; .carxs compatible</dd>
-          </div>
-          <div class="spec-row">
-            <dt>Licence</dt>
-            <dd>GPL-2.0-or-later</dd>
-          </div>
-        </dl>
+        <button class="mono" type="button" hidden></button>
+      </section>
+      <div class="spec">
+        <div class="wrap mono">
+          <span>Plugin formats</span><b>LV2</b><b>VST3</b><b>CLAP</b><b>JSFX</b><b>LADSPA</b><b>VST2</b
+          ><b>SFZ</b>
+        </div>
       </div>
-    </section>
-
-    <!-- Primary Application Screenshot -->
-    <section class="figure-section" aria-label="Application screenshot">
-      <div class="container">
+      <section class="wrap section" id="features">
+        <h2>Inside the rack.</h2>
+        <div class="grid">
+          <article>
+            <small>01 / Stack</small>
+            <h3>Drag to reorder</h3>
+            <p>Move effects up or down the chain. Adjust wet mix and volume directly on supported plugins.</p>
+          </article>
+          <article>
+            <small>02 / Shape</small>
+            <h3>Open the real editor</h3>
+            <p>
+              Use a JSFX script’s own knobs and meters, or double-click its row for the standard controls.
+            </p>
+          </article>
+          <article>
+            <small>03 / Route</small>
+            <h3>Follow the signal</h3>
+            <p>Open the patchbay beside the rack to connect PipeWire or JACK ports while watching levels.</p>
+          </article>
+        </div>
         <figure>
-          <div class="screenshot-frame">
-            <img
-              class="shot-light"
-              src="assets/rack-light.png"
-              alt="Franca Rack view in light theme running a five-plugin processing chain: Gate, 5-Band EQ, Compressor, Air-G Clip and Output Gain"
-              width="1120"
-              height="680"
-            />
-            <img
-              class="shot-dark"
-              src="assets/rack-dark.png"
-              alt="Franca Rack view in dark theme running a five-plugin processing chain: Gate, 5-Band EQ, Compressor, Air-G Clip and Output Gain"
-              width="1120"
-              height="680"
-            />
-          </div>
-          <figcaption>
-            <span class="fig-id">FIG. 01 — THE PLUGIN RACK</span>
-            <span>CONTINUOUS STEREO CHAIN · LV2 / VST3 / INTERNAL · 44.1 kHz / 512 SAMPLES</span>
-          </figcaption>
+          <img
+            width="1180"
+            height="720"
+            src="assets/rack-dark.png"
+            alt="Franca’s dark rack with a five-plugin voice chain"
+          />
         </figure>
+      </section>
+      <section id="install" class="section">
+        <div class="wrap">
+          <h2>Get Franca.</h2>
+          <p>Franca 2.7.0 &nbsp;·&nbsp; Linux x86_64 &nbsp;·&nbsp; Free and open source</p>
+          <div class="files">
+            <a
+              class="btn"
+              href="https://github.com/D35P4C1T0/Franca/releases/download/v2.7.0/Franca-2.7.0-x86_64.AppImage"
+              >AppImage<svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
+            ><a
+              class="btn"
+              href="https://github.com/D35P4C1T0/Franca/releases/download/v2.7.0/Franca-2.7.0-x86_64.flatpak"
+              >Flatpak<svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
+            ><a
+              class="btn"
+              href="https://github.com/D35P4C1T0/Franca/releases/download/v2.7.0/Franca-2.7.0-linux-x86_64.tar.gz"
+              >Tarball<svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
+            ><a class="btn" href="https://github.com/D35P4C1T0/Franca/releases/tag/v2.7.0">Release notes ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer id="about" class="wrap">
+      <span
+        >Franca &nbsp;·&nbsp; Built on <a href="https://github.com/falkTX/Carla">Carla</a> &nbsp;·&nbsp;
+        <a href="https://github.com/D35P4C1T0/Franca/blob/main/doc/GPL.txt">GPL v2 or later</a></span
+      >
+      <div class="links">
+        <a href="https://github.com/D35P4C1T0/Franca/blob/main/INSTALL.md">Install guide</a
+        ><a href="https://github.com/D35P4C1T0/Franca/issues">Issues</a
+        ><a href="https://github.com/D35P4C1T0/Franca">GitHub ↗</a>
       </div>
-    </section>
-
-    <!-- Capabilities & Signal Flow -->
-    <section class="section" id="features" aria-labelledby="features-heading">
-      <div class="container split">
-        <div class="split-aside">
-          <h2 id="features-heading">Architecture &amp; capabilities</h2>
-          <p>
-            Built around two views — a top-to-bottom stereo rack for processing and a modular patchbay for
-            wiring into the rest of the system audio graph.
-          </p>
-        </div>
-
-        <div class="split-body split-body--wide">
-          <!-- Technical Signal Flow Diagram -->
-          <div class="diagram-block">
-            <figure>
-              <div class="diagram-surface">
-                <svg class="diagram-svg" viewBox="0 0 760 116" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Signal flow diagram: System capture flows through Gate, 5-Band EQ, Compressor, Clipper and Output Gain to a virtual microphone or playback output">
-                  <!-- Calibration baseline ticks -->
-                  <line x1="8" y1="16" x2="752" y2="16" stroke="var(--rule-strong)" stroke-width="0.75" stroke-dasharray="2 4" />
-                  <text x="8" y="11" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9" letter-spacing="0.06em">INPUT</text>
-                  <text x="150" y="11" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9" letter-spacing="0.06em">CONTINUOUS RACK (STEREO)</text>
-                  <text x="646" y="11" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9" letter-spacing="0.06em">OUTPUT</text>
-
-                  <!-- Signal path wires -->
-                  <g stroke="var(--text-secondary)" stroke-width="1.25" fill="none">
-                    <line x1="118" y1="62" x2="148" y2="62" />
-                    <line x1="234" y1="62" x2="256" y2="62" />
-                    <line x1="342" y1="62" x2="364" y2="62" />
-                    <line x1="464" y1="62" x2="486" y2="62" />
-                    <line x1="572" y1="62" x2="594" y2="62" />
-                    <line x1="612" y1="62" x2="642" y2="62" stroke="var(--accent)" />
-                  </g>
-
-                  <!-- Arrowheads -->
-                  <g fill="var(--text-secondary)">
-                    <polygon points="148,62 142,58.5 142,65.5" />
-                    <polygon points="256,62 250,58.5 250,65.5" />
-                    <polygon points="364,62 358,58.5 358,65.5" />
-                    <polygon points="486,62 480,58.5 480,65.5" />
-                    <polygon points="594,62 588,58.5 588,65.5" />
-                  </g>
-                  <polygon points="642,62 636,58.5 636,65.5" fill="var(--accent)" />
-
-                  <!-- Source Node -->
-                  <rect x="8" y="38" width="110" height="48" rx="2" fill="var(--bg)" stroke="var(--rule-strong)" stroke-width="1" />
-                  <text x="18" y="57" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">System audio</text>
-                  <text x="18" y="73" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9.5">CAPTURE / APP</text>
-
-                  <!-- Rack container bracket (8px horizontal padding on both sides) -->
-                  <rect x="148" y="28" width="472" height="72" rx="2" fill="none" stroke="var(--rule-strong)" stroke-width="1" stroke-dasharray="3 3" />
-
-                  <!-- Slot 01: Gate -->
-                  <rect x="156" y="40" width="78" height="44" rx="2" fill="var(--bg)" stroke="var(--rule-strong)" stroke-width="1" />
-                  <text x="165" y="55" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9">01</text>
-                  <text x="165" y="72" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">Gate</text>
-
-                  <!-- Slot 02: EQ -->
-                  <rect x="256" y="40" width="86" height="44" rx="2" fill="var(--bg)" stroke="var(--rule-strong)" stroke-width="1" />
-                  <text x="265" y="55" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9">02</text>
-                  <text x="265" y="72" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">Equalizer</text>
-
-                  <!-- Slot 03: Compressor -->
-                  <rect x="364" y="40" width="100" height="44" rx="2" fill="var(--bg)" stroke="var(--rule-strong)" stroke-width="1" />
-                  <text x="373" y="55" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9">03</text>
-                  <text x="373" y="72" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">Compressor</text>
-
-                  <!-- Slot 04: Limiter / Clipper -->
-                  <rect x="486" y="40" width="86" height="44" rx="2" fill="var(--bg)" stroke="var(--rule-strong)" stroke-width="1" />
-                  <text x="495" y="55" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9">04</text>
-                  <text x="495" y="72" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">Limiter</text>
-
-                  <!-- Output Gain indicator node -->
-                  <circle cx="603" cy="62" r="9" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.25" />
-                  <text x="603" y="65" text-anchor="middle" fill="var(--accent)" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="500">dB</text>
-
-                  <!-- Output Node -->
-                  <rect x="642" y="38" width="110" height="48" rx="2" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.25" />
-                  <text x="652" y="57" fill="var(--text)" font-family="IBM Plex Sans, sans-serif" font-size="11.5" font-weight="500">Virtual mic</text>
-                  <text x="652" y="73" fill="var(--text-secondary)" font-family="IBM Plex Mono, monospace" font-size="9.5">OR PLAYBACK</text>
-                </svg>
-              </div>
-              <figcaption>
-                <span class="fig-id">FIG. 02 — SYSTEMWIDE SIGNAL FLOW</span>
-                <span>BYPASSED SLOTS PASS AUDIO CLEANLY THROUGH THE CHAIN</span>
-              </figcaption>
-            </figure>
-          </div>
-
-          <!-- Horizontal feature rows -->
-          <div class="feature-rows">
-            <div class="feature-row">
-              <span class="feature-index">01</span>
-              <h3>Rack-based signal chain</h3>
-              <p>
-                Plugins run top to bottom in a continuous stereo rack. Reorder slots by dragging, toggle
-                bypass without cutting audio, inspect per-plugin peak meters with 0&nbsp;dB clip warnings,
-                and open parameter editors or native plugin GUIs directly from each row.
-              </p>
-            </div>
-
-            <div class="feature-row">
-              <span class="feature-index">02</span>
-              <h3>Systemwide audio routing</h3>
-              <p>
-                The patchbay tab exposes your PipeWire or JACK graph alongside the rack so you can route a
-                hardware microphone into a virtual microphone sink or process desktop playback. Includes
-                left-to-right auto-arrange, zoom/fit controls and undo/redo for cable edits.
-              </p>
-            </div>
-
-            <div class="feature-row">
-              <span class="feature-index">03</span>
-              <h3>Native &amp; Wine plugins</h3>
-              <p>
-                Supports native Linux LV2, VST3, VST2, CLAP, LADSPA, DSSI, JSFX, SF2/SF3, SFZ and Carla's
-                internal plugins. Optional 64-bit and 32-bit Wine bridges host Windows plugins alongside
-                native ones, with exit-handling fixes for third-party static destructor crashes.
-              </p>
-            </div>
-
-            <div class="feature-row">
-              <span class="feature-index">04</span>
-              <h3>Native KDE Plasma UI</h3>
-              <p>
-                The default <code>franca-ui</code> frontend is written in Rust and Qt&nbsp;6 / Kirigami so
-                it follows your desktop theme, font rendering and file dialogs. A bounded rotating session
-                log tab captures warnings and bridge output without getting in the way.
-              </p>
-            </div>
-
-            <div class="feature-row">
-              <span class="feature-index">05</span>
-              <h3>Carla project compatibility</h3>
-              <p>
-                Opens and saves standard <code>.carxp</code> projects and <code>.carxs</code> presets.
-                Franca shares Carla's settings namespace and default JACK client name so existing plugin
-                search paths, devices and routes carry over.
-              </p>
-            </div>
-          </div>
-
-          <!-- Second real screenshot: Patchbay -->
-          <figure class="secondary-figure">
-            <div class="screenshot-frame">
-              <img
-                class="shot-light"
-                src="assets/patchbay-light.png"
-                alt="Franca Patchbay view in light theme showing Carla audio/MIDI ports, Capture inputs and Playback outputs on the canvas"
-                width="1120"
-                height="680"
-              />
-              <img
-                class="shot-dark"
-                src="assets/patchbay-dark.png"
-                alt="Franca Patchbay view in dark theme showing Carla audio/MIDI ports, Capture inputs and Playback outputs on the canvas"
-                width="1120"
-                height="680"
-              />
-            </div>
-            <figcaption>
-              <span class="fig-id">FIG. 03 — PATCHBAY CANVAS</span>
-              <span>NODE ROUTING · AUTO-FIT · UNDO / REDO</span>
-            </figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <!-- Installation -->
-    <section class="section" id="install" aria-labelledby="install-heading">
-      <div class="container split">
-        <div class="split-aside">
-          <h2 id="install-heading">Installation</h2>
-          <p>
-            On Arch Linux, <code>make</code> builds the engine and desktop app. Check out
-            <a href="https://github.com/D35P4C1T0/Franca/tree/main"><code>main</code></a> or download the
-            <a href="https://github.com/D35P4C1T0/Franca/archive/refs/heads/main.zip">source ZIP</a>.
-            Run these commands from the source directory.
-          </p>
-        </div>
-
-        <div class="split-body">
-          <div class="install-step">
-            <div class="step-header">
-              <span class="step-label">01 / Build Franca</span>
-              <span class="step-note">See INSTALL.md for dependencies</span>
-            </div>
-            <div class="code-wrap">
-              <button class="copy-btn" type="button" aria-label="Copy build commands">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span>Copy</span>
-              </button>
-              <pre><code>make</code></pre>
-            </div>
-          </div>
-
-          <div class="install-step">
-            <div class="step-header">
-              <span class="step-label">02 / Optional 64-bit Wine bridge</span>
-              <span class="step-note">Requires MinGW-w64 and Wine (<code>winegcc</code>)</span>
-            </div>
-            <div class="code-wrap">
-              <button class="copy-btn" type="button" aria-label="Copy Wine bridge commands">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span>Copy</span>
-              </button>
-              <pre><code>make -j"$(nproc)" win64 \
-  CC=x86_64-w64-mingw32-gcc \
-  CXX=x86_64-w64-mingw32-g++ \
-  AR=x86_64-w64-mingw32-ar
-make wine64</code></pre>
-            </div>
-          </div>
-
-          <div class="install-step">
-            <div class="step-header">
-              <span class="step-label">03 / Install &amp; launch</span>
-              <span class="step-note">Use <code>pw-jack</code> to select PipeWire's JACK library explicitly</span>
-            </div>
-            <div class="code-wrap">
-              <button class="copy-btn" type="button" aria-label="Copy install commands">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span>Copy</span>
-              </button>
-              <pre><code>make install PREFIX="$HOME/.local"
-"$HOME/.local/bin/franca"</code></pre>
-            </div>
-          </div>
-
-          <div class="install-meta">
-            <p>
-              See <a href="https://github.com/D35P4C1T0/Franca/blob/main/INSTALL.md">INSTALL.md</a>
-              for dependencies, smoke tests and Wine bridge setup.
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- About the Project -->
-    <section class="section" id="about" aria-labelledby="about-heading">
-      <div class="container split">
-        <div class="split-aside">
-          <h2 id="about-heading">About this fork</h2>
-          <p>Why Franca exists, how it differs from upstream Carla and where credit is due.</p>
-        </div>
-
-        <div class="split-body prose">
-          <p>
-            Carla is the foundation this project stands on, and for a full modular studio environment it
-            remains the right tool. Franca started because my own day-to-day setup was much narrower and
-            kept running into friction:
-          </p>
-
-          <ul class="reason-list">
-            <li>
-              <span class="reason-marker">01</span>
-              <div>
-                <strong>Crashes and sluggishness.</strong>
-                <span class="reason-text">
-                  Upstream Carla crashed frequently in my setup and felt slow during normal interaction.
-                  Rewriting the frontend in Rust with Qt&nbsp;6 and fixing engine shutdown edge cases made
-                  routine use steadier and quicker.
-                </span>
-              </div>
-            </li>
-            <li>
-              <span class="reason-marker">02</span>
-              <div>
-                <strong>Visual mismatch with the desktop.</strong>
-                <span class="reason-text">
-                  The custom skin never fit alongside native KDE Plasma applications. Franca delegates
-                  appearance to Qt&nbsp;6 and Kirigami so it matches the rest of the desktop environment.
-                </span>
-              </div>
-            </li>
-            <li>
-              <span class="reason-marker">03</span>
-              <div>
-                <strong>Plugin segfaults.</strong>
-                <span class="reason-text">
-                  Specific plugins caused crashes and segfaults, particularly during bridge teardown.
-                  Franca hardens bridge exit paths, writes bounded rotating session logs and prompts to save
-                  a recovered copy when a project opens with missing plugins.
-                </span>
-              </div>
-            </li>
-            <li>
-              <span class="reason-marker">04</span>
-              <div>
-                <strong>A smaller, more focused scope.</strong>
-                <span class="reason-text">
-                  Franca is not meant to replace Carla. If you need remote OSC control, multi-client JACK
-                  sessions or a plugin-in-plugin host, use Carla. Franca is a slimmer host focused on
-                  running a reliable effect rack and wiring it into PipeWire/JACK.
-                </span>
-              </div>
-            </li>
-          </ul>
-
-          <div class="acknowledgement">
-            <p>
-              Franca is a fork of <a href="https://github.com/falkTX/Carla">Carla</a> by Filipe Coelho
-              (falkTX) and the KXStudio contributors. It retains Carla's audio engine, plugin bridges and
-              <a href="https://github.com/D35P4C1T0/Franca/blob/main/doc/GPL.txt">GNU General Public
-              License, version 2 or later</a>. Bug reports and patches are welcome on the
-              <a href="https://github.com/D35P4C1T0/Franca/issues">GitHub issue tracker</a>.
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="container footer-row">
-      <span class="footer-id">FRANCA · GPL-2.0-OR-LATER · FORKED FROM CARLA</span>
-      <nav class="footer-links" aria-label="Footer">
-        <a href="https://github.com/D35P4C1T0/Franca">Repository</a>
-        <a href="https://github.com/D35P4C1T0/Franca/blob/main/INSTALL.md">Documentation</a>
-        <a href="https://github.com/D35P4C1T0/Franca/issues">Issues</a>
-        <a href="https://github.com/D35P4C1T0/Franca/blob/main/doc/GPL.txt">Licence</a>
-        <a href="https://kx.studio/Applications:Carla">Upstream Carla</a>
-      </nav>
-    </div>
-  </footer>
-
-  <script>
-    (function () {
-      // Theme toggle (respects system default until toggled)
-      var root = document.documentElement;
-      var btn = document.getElementById('theme-toggle');
-      var label = document.getElementById('theme-label');
-      var icon = document.getElementById('theme-icon');
-      var sunSvg = '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
-      var moonSvg = '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>';
-
-      function activeTheme() {
-        var attr = root.getAttribute('data-theme');
-        if (attr === 'light' || attr === 'dark') return attr;
-        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    </footer>
+    <script>
+      const c = document.querySelector("canvas"),
+        ctx = c.getContext("2d"),
+        toggle = document.querySelector(".hero button");
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+      let phase = 0,
+        run = !reduced.matches,
+        raf,
+        visible = false,
+        last = 0;
+      function paint() {
+        const w = c.clientWidth,
+          h = c.clientHeight,
+          m = matchMedia("(max-width:950px)").matches,
+          d = Math.min(devicePixelRatio, 2);
+        if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) {
+          c.width = w * d;
+          c.height = h * d;
+        }
+        ctx.setTransform(d, 0, 0, d, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        const l = m ? -0.12 * w : w * 0.425,
+          range = w - l,
+          y0 = m ? h - 147 : h * 0.49,
+          amp = m ? 93 : h * 0.35;
+        const g = ctx.createLinearGradient(l, 0, w, 0);
+        g.addColorStop(0, "#ccff6400");
+        g.addColorStop(0.24, "#aeff5877");
+        g.addColorStop(0.57, "#c7ff60");
+        g.addColorStop(0.83, "#6df4a3");
+        g.addColorStop(1, "#23cdc9");
+        ctx.strokeStyle = g;
+        ctx.lineWidth = 0.85;
+        for (let j = 0; j < 90; j++) {
+          const v = j / 89;
+          ctx.beginPath();
+          for (let i = 0; i <= 240; i++) {
+            const t = i / 240;
+            const env = Math.exp(-10 * (t - 0.65) ** 2),
+              y =
+                y0 +
+                amp *
+                  (env *
+                    (Math.sin(t * 9.3 + v * 3.1 + phase) * 0.72 +
+                      Math.sin(17 * t - v * 2.9 + phase * 0.6) * 0.31) +
+                    0.17 * Math.sin(13 * t + v * 2 + phase)) +
+                (v - 0.5) * amp * 0.25;
+            ctx.lineTo(l + t * range, y);
+          }
+          ctx.globalAlpha = 0.35 + 0.44 * Math.sin(v * Math.PI);
+          ctx.stroke();
+        }
       }
 
-      function syncLabel() {
-        var current = activeTheme();
-        var next = current === 'dark' ? 'light' : 'dark';
-        label.textContent = next === 'light' ? 'Light' : 'Dark';
-        icon.innerHTML = next === 'light' ? sunSvg : moonSvg;
-        btn.setAttribute('aria-label', 'Switch to ' + next + ' theme');
+      function tick(time) {
+        if (time - last >= 32) {
+          phase += Math.min(time - last, 50) * 0.00048;
+          last = time;
+          paint();
+        }
+        raf = requestAnimationFrame(tick);
       }
-
-      syncLabel();
-      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncLabel);
-
-      btn.addEventListener('click', function () {
-        var next = activeTheme() === 'dark' ? 'light' : 'dark';
-        root.setAttribute('data-theme', next);
-        localStorage.setItem('franca-theme', next);
-        syncLabel();
-      });
-
-      // Copy-to-clipboard for installation blocks
-      document.querySelectorAll('.copy-btn').forEach(function (button) {
-        button.addEventListener('click', function () {
-          var code = button.parentElement.querySelector('code');
-          if (!code || !navigator.clipboard) return;
-          var span = button.querySelector('span');
-          navigator.clipboard.writeText(code.textContent).then(function () {
-            button.classList.add('copied');
-            span.textContent = 'Copied';
-            setTimeout(function () {
-              button.classList.remove('copied');
-              span.textContent = 'Copy';
-            }, 1500);
-          });
-        });
-      });
-    })();
-  </script>
-</body>
+      function syncMotion() {
+        cancelAnimationFrame(raf);
+        toggle.innerHTML =
+          '<span aria-hidden="true">' +
+          (run ? "Ⅱ" : "▶") +
+          "</span>" +
+          (run ? "Pause motion" : "Play motion");
+        if (run && visible) raf = requestAnimationFrame(tick);
+      }
+      toggle.hidden = false;
+      toggle.onclick = () => {
+        run = !run;
+        syncMotion();
+      };
+      reduced.onchange = () => {
+        run = !reduced.matches;
+        syncMotion();
+      };
+      new ResizeObserver(paint).observe(c);
+      new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        syncMotion();
+      }).observe(c);
+      syncMotion();
+    </script>
+  </body>
 </html>
