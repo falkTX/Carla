@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,11 @@ impl PluginDatabase {
                 p.filename = std::mem::replace(&mut p.label, p.name.clone());
                 migrated = true;
             }
+        }
+        let before_cache = self.file_cache.len();
+        self.file_cache.retain(|_, (sha, _)| !sha.is_empty());
+        if self.file_cache.len() != before_cache {
+            migrated = true;
         }
         if migrated {
             self.sort_and_dedup();
@@ -116,11 +121,81 @@ struct DiscoveryTask {
     label: String,
 }
 
+fn display_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
 struct SharedDiscoveryState {
     discovered: Vec<DiscoveredPlugin>,
-    cache_updates: Vec<(String, String, DiscoveredPlugin)>,
+    active_btype: i32,
+    active_ptype: i32,
     cache_lookup: HashMap<String, (String, Vec<DiscoveredPlugin>)>,
+    /// Maps sha1 -> filename for the active task so `info == null` callbacks can record
+    /// negative cache entries (Carla only passes `sha1`, not `filename`, when `info == null`).
+    sha_to_file: HashMap<String, String>,
+    /// Cache updates collected during the currently running task (`None` = negative cache entry).
+    task_cache_updates: Vec<(String, String, Option<DiscoveredPlugin>)>,
+    /// Cache keys visited (hit or miss) during the currently running task.
+    task_visited_keys: HashSet<String>,
+    /// Completed cache entries committed after each task finishes cleanly.
+    completed_cache_updates: HashMap<String, (String, Vec<DiscoveredPlugin>)>,
+    /// `(btype, ptype, visited_keys)` for tasks that finished cleanly (used to prune deleted files).
+    completed_task_visited: Vec<(i32, i32, HashSet<String>)>,
+    /// Files currently being scanned by active workers (cache misses only).
+    in_flight: Vec<String>,
+    /// Short display name for a file currently being scanned (never set on cache hits).
     current_file: String,
+    cache_hits: usize,
+    scanned_files: usize,
+}
+
+impl SharedDiscoveryState {
+    fn refresh_current_file(&mut self) {
+        self.current_file = self
+            .in_flight
+            .first()
+            .map(|f| display_file_name(f))
+            .unwrap_or_default();
+    }
+
+    fn begin_task(&mut self, btype: i32, ptype: i32) {
+        self.active_btype = btype;
+        self.active_ptype = ptype;
+        self.sha_to_file.clear();
+        self.task_cache_updates.clear();
+        self.task_visited_keys.clear();
+        self.in_flight.clear();
+        self.current_file.clear();
+    }
+
+    fn commit_active_task(&mut self) {
+        let updates = std::mem::take(&mut self.task_cache_updates);
+        let mut grouped: HashMap<String, (String, Vec<DiscoveredPlugin>)> = HashMap::new();
+        for (key, sha, plugin) in updates {
+            let entry = grouped.entry(key).or_insert_with(|| (sha, Vec::new()));
+            if let Some(p) = plugin {
+                let uk = p.unique_key();
+                if !entry.1.iter().any(|existing| existing.unique_key() == uk) {
+                    entry.1.push(p);
+                }
+            }
+        }
+        for (k, v) in grouped {
+            self.cache_lookup.insert(k.clone(), v.clone());
+            self.completed_cache_updates.insert(k, v);
+        }
+        let visited = std::mem::take(&mut self.task_visited_keys);
+        self.completed_task_visited
+            .push((self.active_btype, self.active_ptype, visited));
+        self.in_flight.clear();
+        self.current_file.clear();
+        self.sha_to_file.clear();
+    }
 }
 
 unsafe extern "C" fn discovery_callback_trampoline(
@@ -137,16 +212,25 @@ unsafe extern "C" fn discovery_callback_trampoline(
     };
     let sha = unsafe { cstr_to_string(sha1) };
     if info.is_null() {
+        // Binary produced 0 plugins (non-plugin helper, failed, skipped, or timed out).
+        // Record a negative cache entry so unchanged files are skipped on future scans.
+        if !sha.is_empty() {
+            if let Some(fname) = guard.sha_to_file.get(&sha).cloned() {
+                let cache_key = format!("{}:{}:{}", guard.active_btype, guard.active_ptype, fname);
+                guard.task_visited_keys.insert(cache_key.clone());
+                guard
+                    .task_cache_updates
+                    .push((cache_key.clone(), sha.clone(), None));
+                guard.cache_lookup.insert(cache_key, (sha, Vec::new()));
+                guard.in_flight.retain(|f| f != &fname);
+                guard.refresh_current_file();
+            }
+        }
         return;
     }
     let r = unsafe { &*info };
     let filename = unsafe { cstr_to_string(r.filename) };
     let name = unsafe { cstr_to_string(r.metadata.name) };
-    guard.current_file = if !name.is_empty() {
-        name.clone()
-    } else {
-        filename.clone()
-    };
     let plugin = DiscoveredPlugin {
         build: r.btype,
         ptype: r.ptype,
@@ -166,8 +250,15 @@ unsafe extern "C" fn discovery_callback_trampoline(
         parameter_ins: r.io.parameter_ins,
         parameter_outs: r.io.parameter_outs,
     };
-    let cache_key = format!("{}:{}:{}", plugin.build, plugin.ptype, filename);
-    guard.cache_updates.push((cache_key, sha, plugin.clone()));
+    if !sha.is_empty() && !filename.is_empty() {
+        let cache_key = format!("{}:{}:{}", guard.active_btype, guard.active_ptype, filename);
+        guard.task_visited_keys.insert(cache_key.clone());
+        guard
+            .task_cache_updates
+            .push((cache_key, sha, Some(plugin.clone())));
+        guard.in_flight.retain(|f| f != &filename);
+        guard.refresh_current_file();
+    }
     guard.discovered.push(plugin);
 }
 
@@ -185,21 +276,28 @@ unsafe extern "C" fn check_cache_trampoline(
     };
     let fname = unsafe { cstr_to_string(filename) };
     let sha = unsafe { cstr_to_string(sha1) };
-    guard.current_file = fname.clone();
-    // Check if any matching file entry has the same sha1
-    let mut matched: Option<Vec<DiscoveredPlugin>> = None;
-    for (k, (cached_sha, list)) in &guard.cache_lookup {
-        if k.ends_with(&format!(":{fname}")) && cached_sha == &sha {
-            matched = Some(list.clone());
-            break;
+    if fname.is_empty() || sha.is_empty() {
+        return false;
+    }
+    let cache_key = format!("{}:{}:{}", guard.active_btype, guard.active_ptype, fname);
+    guard.task_visited_keys.insert(cache_key.clone());
+
+    if let Some((cached_sha, list)) = guard.cache_lookup.get(&cache_key) {
+        if !cached_sha.is_empty() && cached_sha == &sha {
+            let list = list.clone();
+            guard.discovered.extend(list);
+            guard.cache_hits += 1;
+            return true;
         }
     }
-    if let Some(list) = matched {
-        guard.discovered.extend(list);
-        true
-    } else {
-        false
+
+    guard.sha_to_file.insert(sha, fname.clone());
+    if !guard.in_flight.iter().any(|f| f == &fname) {
+        guard.in_flight.push(fname);
+        guard.scanned_files += 1;
+        guard.refresh_current_file();
     }
+    false
 }
 
 #[derive(Clone, Debug)]
@@ -235,7 +333,26 @@ impl Default for DiscoveryOptions {
     }
 }
 
+impl DiscoveryOptions {
+    pub fn includes_ptype(&self, ptype: i32) -> bool {
+        match ptype {
+            PLUGIN_INTERNAL => self.check_internal,
+            PLUGIN_LADSPA => self.check_ladspa,
+            PLUGIN_DSSI => self.check_dssi,
+            PLUGIN_LV2 => self.check_lv2,
+            PLUGIN_VST2 => self.check_vst2,
+            PLUGIN_VST3 => self.check_vst3,
+            PLUGIN_CLAP => self.check_clap,
+            PLUGIN_SF2 => self.check_sf2,
+            PLUGIN_SFZ => self.check_sfz,
+            PLUGIN_JSFX => self.check_jsfx,
+            _ => false,
+        }
+    }
+}
+
 pub struct DiscoveryRunner {
+    opts: DiscoveryOptions,
     tasks: VecDeque<DiscoveryTask>,
     total_tasks: usize,
     completed_tasks: usize,
@@ -334,16 +451,26 @@ impl DiscoveryRunner {
         let discovered_count = initial_plugins.len();
         let state = Arc::new(Mutex::new(SharedDiscoveryState {
             discovered: initial_plugins,
-            cache_updates: Vec::new(),
+            active_btype: BINARY_NONE,
+            active_ptype: PLUGIN_NONE,
             cache_lookup: if opts.check_invalid {
                 HashMap::new()
             } else {
                 existing_cache.clone()
             },
+            sha_to_file: HashMap::new(),
+            task_cache_updates: Vec::new(),
+            task_visited_keys: HashSet::new(),
+            completed_cache_updates: HashMap::new(),
+            completed_task_visited: Vec::new(),
+            in_flight: Vec::new(),
             current_file: String::new(),
+            cache_hits: 0,
+            scanned_files: 0,
         }));
 
         Self {
+            opts: opts.clone(),
             tasks,
             total_tasks,
             completed_tasks: 0,
@@ -386,6 +513,9 @@ impl DiscoveryRunner {
         if self.active_handle.is_null() {
             if let Some(task) = self.tasks.pop_front() {
                 self.active_label = task.label;
+                if let Ok(mut g) = self.state.lock() {
+                    g.begin_task(task.btype, task.ptype);
+                }
                 let state_ptr = Arc::as_ptr(&self.state) as *mut c_void;
                 self.active_handle = utils.discovery_start(
                     &task.tool,
@@ -397,7 +527,15 @@ impl DiscoveryRunner {
                     state_ptr,
                 );
                 if self.active_handle.is_null() {
+                    if let Ok(mut g) = self.state.lock() {
+                        g.commit_active_task();
+                        self.discovered_count = g.discovered.len();
+                    }
                     self.completed_tasks += 1;
+                    if self.tasks.is_empty() {
+                        self.finished = true;
+                        return true;
+                    }
                 }
             } else {
                 self.finished = true;
@@ -413,6 +551,10 @@ impl DiscoveryRunner {
             if !keep_going {
                 utils.discovery_stop(self.active_handle);
                 self.active_handle = std::ptr::null_mut();
+                if let Ok(mut g) = self.state.lock() {
+                    g.commit_active_task();
+                    self.discovered_count = g.discovered.len();
+                }
                 self.completed_tasks += 1;
                 if self.tasks.is_empty() {
                     self.finished = true;
@@ -440,44 +582,86 @@ impl DiscoveryRunner {
         self.finished = true;
     }
 
-    pub fn apply_to_database(&self, db: &mut PluginDatabase) {
+    pub fn stats(&self) -> (usize, usize) {
+        self.state
+            .lock()
+            .map(|g| (g.cache_hits, g.scanned_files))
+            .unwrap_or((0, 0))
+    }
+
+    fn apply_to_database_in_memory(&self, db: &mut PluginDatabase) {
         if let Ok(guard) = self.state.lock() {
-            db.plugins = guard.discovered.clone();
-            let mut grouped: HashMap<String, (String, Vec<DiscoveredPlugin>)> = HashMap::new();
-            for (key, sha, plugin) in &guard.cache_updates {
-                grouped
-                    .entry(key.clone())
-                    .or_insert_with(|| (sha.clone(), Vec::new()))
-                    .1
-                    .push(plugin.clone());
+            // Preserve plugins belonging to formats that were NOT included in this scan.
+            db.plugins.retain(|p| !self.opts.includes_ptype(p.ptype));
+            db.plugins.extend(guard.discovered.clone());
+
+            for (k, v) in &guard.completed_cache_updates {
+                if !v.0.is_empty() {
+                    db.file_cache.insert(k.clone(), v.clone());
+                }
             }
-            for (k, v) in grouped {
-                db.file_cache.insert(k, v);
+
+            // Prune deleted/removed files from file_cache for tasks that completed cleanly.
+            for (btype, ptype, visited) in &guard.completed_task_visited {
+                let prefix = format!("{btype}:{ptype}:");
+                db.file_cache
+                    .retain(|k, _| !k.starts_with(&prefix) || visited.contains(k));
             }
         }
         db.sort_and_dedup();
+    }
+
+    pub fn apply_to_database(&self, db: &mut PluginDatabase) {
+        self.apply_to_database_in_memory(db);
         let _ = db.save();
+    }
+
+    fn apply_partial_cache_in_memory(&self, db: &mut PluginDatabase) -> usize {
+        let mut added = 0usize;
+        if let Ok(guard) = self.state.lock() {
+            for (k, v) in &guard.completed_cache_updates {
+                if !v.0.is_empty() {
+                    db.file_cache.insert(k.clone(), v.clone());
+                    added += 1;
+                }
+            }
+            for (k, sha, plugin) in &guard.task_cache_updates {
+                if plugin.is_none() && !sha.is_empty() {
+                    db.file_cache.insert(k.clone(), (sha.clone(), Vec::new()));
+                    added += 1;
+                }
+            }
+        }
+        added
+    }
+
+    /// Persist cache progress from completed tasks (and finished negative-cache files) when a
+    /// scan is cancelled or interrupted, without modifying `db.plugins`.
+    pub fn apply_partial_cache_to_database(&self, db: &mut PluginDatabase) -> usize {
+        let added = self.apply_partial_cache_in_memory(db);
+        if added > 0 {
+            let _ = db.save();
+        }
+        added
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
 
-    #[test]
-    fn migrate_cached_entries_unpacks_legacy_lv2_and_sfz() {
-        // Regression for b2d14799b: cached LV2 '<bundle>/<uri>' and SFZ path packed in label
-        let mut db = PluginDatabase::default();
-        db.plugins.push(DiscoveredPlugin {
-            build: BINARY_NATIVE,
-            ptype: PLUGIN_LV2,
+    fn sample_plugin(build: i32, ptype: i32, filename: &str, name: &str, label: &str) -> DiscoveredPlugin {
+        DiscoveredPlugin {
+            build,
+            ptype,
             hints: 0,
             category: 0,
-            filename: String::new(),
-            name: "Denoiser".into(),
-            label: "denoiser.lv2/https://example.org/denoiser".into(),
+            filename: filename.into(),
+            name: name.into(),
+            label: label.into(),
             maker: "Test".into(),
-            unique_id: 1,
+            unique_id: 0,
             audio_ins: 2,
             audio_outs: 2,
             cv_ins: 0,
@@ -486,28 +670,57 @@ mod tests {
             midi_outs: 0,
             parameter_ins: 4,
             parameter_outs: 0,
-        });
-        db.plugins.push(DiscoveredPlugin {
-            build: BINARY_NATIVE,
-            ptype: PLUGIN_SFZ,
-            hints: 0,
-            category: 0,
-            filename: String::new(),
-            name: "Grand Piano".into(),
-            label: "/sounds/piano.sfz".into(),
-            maker: "Test".into(),
-            unique_id: 2,
-            audio_ins: 0,
-            audio_outs: 2,
-            cv_ins: 0,
-            cv_outs: 0,
-            midi_ins: 1,
-            midi_outs: 0,
-            parameter_ins: 0,
-            parameter_outs: 0,
-        });
+        }
+    }
+
+    fn make_state(cache: HashMap<String, (String, Vec<DiscoveredPlugin>)>) -> Arc<Mutex<SharedDiscoveryState>> {
+        Arc::new(Mutex::new(SharedDiscoveryState {
+            discovered: Vec::new(),
+            active_btype: BINARY_NONE,
+            active_ptype: PLUGIN_NONE,
+            cache_lookup: cache,
+            sha_to_file: HashMap::new(),
+            task_cache_updates: Vec::new(),
+            task_visited_keys: HashSet::new(),
+            completed_cache_updates: HashMap::new(),
+            completed_task_visited: Vec::new(),
+            in_flight: Vec::new(),
+            current_file: String::new(),
+            cache_hits: 0,
+            scanned_files: 0,
+        }))
+    }
+
+    #[test]
+    fn migrate_cached_entries_unpacks_legacy_lv2_and_sfz_and_prunes_empty_sha() {
+        // Regression for b2d14799b: cached LV2 '<bundle>/<uri>' and SFZ path packed in label
+        let mut db = PluginDatabase::default();
+        db.plugins.push(sample_plugin(
+            BINARY_NATIVE,
+            PLUGIN_LV2,
+            "",
+            "Denoiser",
+            "denoiser.lv2/https://example.org/denoiser",
+        ));
+        db.plugins.push(sample_plugin(
+            BINARY_NATIVE,
+            PLUGIN_SFZ,
+            "",
+            "Grand Piano",
+            "/sounds/piano.sfz",
+        ));
+        db.file_cache.insert(
+            format!("{BINARY_NATIVE}:{PLUGIN_JSFX}:"),
+            (String::new(), vec![sample_plugin(BINARY_NATIVE, PLUGIN_JSFX, "", "JS", "js.jsfx")]),
+        );
+        db.file_cache.insert(
+            format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/plugins/ok.vst3"),
+            ("abc123".into(), vec![]),
+        );
 
         assert!(db.migrate_cached_entries());
+        assert!(!db.file_cache.contains_key(&format!("{BINARY_NATIVE}:{PLUGIN_JSFX}:")));
+        assert!(db.file_cache.contains_key(&format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/plugins/ok.vst3")));
 
         let lv2 = db.plugins.iter().find(|p| p.ptype == PLUGIN_LV2).unwrap();
         assert_eq!(lv2.filename, "denoiser.lv2");
@@ -519,5 +732,189 @@ mod tests {
 
         // Second migration pass is a clean no-op
         assert!(!db.migrate_cached_entries());
+    }
+
+    #[test]
+    fn negative_cache_records_empty_binaries_and_skips_rescan() {
+        let state = make_state(HashMap::new());
+        state.lock().unwrap().begin_task(BINARY_WIN64, PLUGIN_VST3);
+        let ptr = Arc::as_ptr(&state) as *mut c_void;
+
+        let fname = CString::new("/bottles/VST3/Broken.vst3").unwrap();
+        let sha = CString::new("deadbeef").unwrap();
+
+        // First scan: cache miss -> marked in-flight and shown as current_file
+        assert!(!unsafe { check_cache_trampoline(ptr, fname.as_ptr(), sha.as_ptr()) });
+        {
+            let g = state.lock().unwrap();
+            assert_eq!(g.current_file, "Broken.vst3");
+            assert_eq!(g.scanned_files, 1);
+            assert_eq!(g.cache_hits, 0);
+        }
+
+        // Worker ends with 0 plugins: Carla checks cache again then calls discovery_callback(null, sha)
+        assert!(!unsafe { check_cache_trampoline(ptr, fname.as_ptr(), sha.as_ptr()) });
+        assert_eq!(state.lock().unwrap().scanned_files, 1); // not double-counted
+        unsafe { discovery_callback_trampoline(ptr, std::ptr::null(), sha.as_ptr()) };
+
+        {
+            let mut g = state.lock().unwrap();
+            assert!(g.current_file.is_empty());
+            g.commit_active_task();
+        }
+
+        let key = format!("{BINARY_WIN64}:{PLUGIN_VST3}:/bottles/VST3/Broken.vst3");
+        let cached = state.lock().unwrap().completed_cache_updates.clone();
+        assert_eq!(cached.get(&key).map(|(s, v)| (s.as_str(), v.len())), Some(("deadbeef", 0)));
+
+        // Second scan with the populated cache: negative cache hits immediately without scanning
+        let state2 = make_state(cached);
+        state2.lock().unwrap().begin_task(BINARY_WIN64, PLUGIN_VST3);
+        let ptr2 = Arc::as_ptr(&state2) as *mut c_void;
+        assert!(unsafe { check_cache_trampoline(ptr2, fname.as_ptr(), sha.as_ptr()) });
+        {
+            let g = state2.lock().unwrap();
+            assert!(g.current_file.is_empty());
+            assert_eq!(g.cache_hits, 1);
+            assert_eq!(g.scanned_files, 0);
+            assert!(g.discovered.is_empty());
+        }
+    }
+
+    #[test]
+    fn positive_cache_hit_preserves_in_flight_status_and_isolates_formats() {
+        let cached_plugin = sample_plugin(BINARY_NATIVE, PLUGIN_VST3, "/vst3/Cached.vst3", "Cached", "id1");
+        let mut cache = HashMap::new();
+        cache.insert(
+            format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/vst3/Cached.vst3"),
+            ("sha_cached".into(), vec![cached_plugin]),
+        );
+
+        let state = make_state(cache);
+        state.lock().unwrap().begin_task(BINARY_NATIVE, PLUGIN_VST3);
+        let ptr = Arc::as_ptr(&state) as *mut c_void;
+
+        // Start scanning a new uncached plugin
+        let new_f = CString::new("/vst3/New.vst3").unwrap();
+        let new_sha = CString::new("sha_new").unwrap();
+        assert!(!unsafe { check_cache_trampoline(ptr, new_f.as_ptr(), new_sha.as_ptr()) });
+        assert_eq!(state.lock().unwrap().current_file, "New.vst3");
+
+        // Checking an already-cached plugin must hit cache and NOT overwrite current_file
+        let cached_f = CString::new("/vst3/Cached.vst3").unwrap();
+        let cached_sha = CString::new("sha_cached").unwrap();
+        assert!(unsafe { check_cache_trampoline(ptr, cached_f.as_ptr(), cached_sha.as_ptr()) });
+        {
+            let g = state.lock().unwrap();
+            assert_eq!(g.current_file, "New.vst3");
+            assert_eq!(g.discovered.len(), 1);
+            assert_eq!(g.cache_hits, 1);
+            assert_eq!(g.scanned_files, 1);
+        }
+
+        // Same filename under a different binary type (Win64) must NOT hit the Native cache
+        state.lock().unwrap().begin_task(BINARY_WIN64, PLUGIN_VST3);
+        assert!(!unsafe { check_cache_trampoline(ptr, cached_f.as_ptr(), cached_sha.as_ptr()) });
+    }
+
+    #[test]
+    fn partial_scan_preserves_other_formats_and_prunes_deleted_files() {
+        let mut db = PluginDatabase::default();
+        db.plugins.push(sample_plugin(BINARY_NATIVE, PLUGIN_LV2, "lv2.lv2", "KeepLV2", "uri:1"));
+        db.plugins.push(sample_plugin(BINARY_NATIVE, PLUGIN_VST3, "/vst3/Old.vst3", "OldVST3", "id:old"));
+        db.file_cache.insert(
+            format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/vst3/Old.vst3"),
+            ("sha_old".into(), vec![sample_plugin(BINARY_NATIVE, PLUGIN_VST3, "/vst3/Old.vst3", "OldVST3", "id:old")]),
+        );
+
+        let new_vst3 = sample_plugin(BINARY_NATIVE, PLUGIN_VST3, "/vst3/New.vst3", "NewVST3", "id:new");
+        let state = make_state(HashMap::new());
+        {
+            let mut g = state.lock().unwrap();
+            g.begin_task(BINARY_NATIVE, PLUGIN_VST3);
+            let k = format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/vst3/New.vst3");
+            g.task_visited_keys.insert(k.clone());
+            g.task_cache_updates.push((k, "sha_new".into(), Some(new_vst3.clone())));
+            g.discovered.push(new_vst3);
+            g.commit_active_task();
+        }
+
+        let opts = DiscoveryOptions {
+            check_internal: false,
+            check_ladspa: false,
+            check_dssi: false,
+            check_lv2: false,
+            check_vst2: false,
+            check_vst3: true,
+            check_clap: false,
+            check_sf2: false,
+            check_sfz: false,
+            check_jsfx: false,
+            check_invalid: false,
+        };
+        let runner = DiscoveryRunner {
+            opts,
+            tasks: VecDeque::new(),
+            total_tasks: 1,
+            completed_tasks: 1,
+            active_handle: std::ptr::null_mut(),
+            active_label: String::new(),
+            state,
+            finished: true,
+            cancelled: false,
+            discovered_count: 1,
+        };
+
+        runner.apply_to_database_in_memory(&mut db);
+
+        // LV2 preserved, OldVST3 replaced by NewVST3
+        assert!(db.plugins.iter().any(|p| p.name == "KeepLV2"));
+        assert!(db.plugins.iter().any(|p| p.name == "NewVST3"));
+        assert!(!db.plugins.iter().any(|p| p.name == "OldVST3"));
+
+        // Deleted file pruned from file_cache, new file added
+        assert!(!db.file_cache.contains_key(&format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/vst3/Old.vst3")));
+        assert!(db.file_cache.contains_key(&format!("{BINARY_NATIVE}:{PLUGIN_VST3}:/vst3/New.vst3")));
+    }
+
+    #[test]
+    fn cancelled_scan_persists_completed_and_negative_cache_without_touching_plugins() {
+        let mut db = PluginDatabase::default();
+        db.plugins.push(sample_plugin(BINARY_NATIVE, PLUGIN_VST3, "/vst3/Existing.vst3", "Existing", "id:e"));
+
+        let state = make_state(HashMap::new());
+        {
+            let mut g = state.lock().unwrap();
+            // Completed task
+            g.begin_task(BINARY_NATIVE, PLUGIN_LADSPA);
+            let k1 = format!("{BINARY_NATIVE}:{PLUGIN_LADSPA}:/ladspa/a.so");
+            g.task_cache_updates.push((k1, "sha_a".into(), None));
+            g.commit_active_task();
+
+            // Active task when cancelled: one finished negative entry, one partial positive
+            g.begin_task(BINARY_WIN64, PLUGIN_VST3);
+            let k2 = format!("{BINARY_WIN64}:{PLUGIN_VST3}:/win/bad.vst3");
+            g.task_cache_updates.push((k2, "sha_bad".into(), None));
+        }
+
+        let runner = DiscoveryRunner {
+            opts: DiscoveryOptions::default(),
+            tasks: VecDeque::new(),
+            total_tasks: 2,
+            completed_tasks: 1,
+            active_handle: std::ptr::null_mut(),
+            active_label: String::new(),
+            state,
+            finished: true,
+            cancelled: true,
+            discovered_count: 0,
+        };
+
+        let added = runner.apply_partial_cache_in_memory(&mut db);
+        assert_eq!(added, 2);
+        assert_eq!(db.plugins.len(), 1);
+        assert_eq!(db.plugins[0].name, "Existing");
+        assert!(db.file_cache.contains_key(&format!("{BINARY_NATIVE}:{PLUGIN_LADSPA}:/ladspa/a.so")));
+        assert!(db.file_cache.contains_key(&format!("{BINARY_WIN64}:{PLUGIN_VST3}:/win/bad.vst3")));
     }
 }

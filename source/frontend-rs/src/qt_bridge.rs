@@ -1650,10 +1650,17 @@ impl qobject::FrancaController {
 
     pub fn cancel_discovery(mut self: Pin<&mut Self>) {
         let core = &mut self.as_mut().rust_mut().core;
-        if let (Some(r), Some(u)) = (core.discovery_runner.as_mut(), core.utils.as_ref()) {
+        if let (Some(mut r), Some(u)) = (core.discovery_runner.take(), core.utils.as_ref()) {
             r.cancel(u);
+            let saved = r.apply_partial_cache_to_database(&mut core.db);
+            if saved > 0 {
+                crate::logging::log_ui(&format!(
+                    "Plugin discovery cancelled (saved {saved} completed cache entries)."
+                ));
+            } else {
+                crate::logging::log_ui("Plugin discovery cancelled.");
+            }
         }
-        core.discovery_runner = None;
         core.pending.discovery_dirty = true;
         self.sync_properties();
     }

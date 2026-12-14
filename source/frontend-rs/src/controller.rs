@@ -519,6 +519,7 @@ impl FrancaCore {
         self.nsm_active = false;
         if let (Some(mut runner), Some(utils)) = (self.discovery_runner.take(), self.utils.as_ref()) {
             runner.cancel(utils);
+            runner.apply_partial_cache_to_database(&mut self.db);
         }
         let _ = self.settings.save();
         mark_session_clean();
@@ -588,12 +589,20 @@ impl FrancaCore {
             }
             self.pending.discovery_dirty = true;
             if finished {
-                if !cancelled {
-                    if let Some(ref runner) = self.discovery_runner {
+                if let Some(runner) = self.discovery_runner.take() {
+                    if !cancelled {
                         runner.apply_to_database(&mut self.db);
+                        let (hits, scanned) = runner.stats();
+                        logging::log_ui(&format!(
+                            "Plugin discovery finished: {} plugins ({} cached files, {} newly scanned)",
+                            self.db.plugins.len(),
+                            hits,
+                            scanned
+                        ));
+                    } else {
+                        runner.apply_partial_cache_to_database(&mut self.db);
                     }
                 }
-                self.discovery_runner = None;
             }
         }
 
@@ -2704,6 +2713,10 @@ impl FrancaCore {
     }
 
     pub fn start_discovery(&mut self, formats_mask: u32, check_invalid: bool) {
+        if let (Some(mut prev), Some(u)) = (self.discovery_runner.take(), self.utils.as_ref()) {
+            prev.cancel(u);
+            prev.apply_partial_cache_to_database(&mut self.db);
+        }
         let Some(ref u) = self.utils else {
             self.pending.alerts.push((
                 "Discovery Unavailable".into(),
