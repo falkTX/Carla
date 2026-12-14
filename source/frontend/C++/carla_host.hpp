@@ -76,6 +76,7 @@ public:
     bool manageUIs;
     uint maxParameters;
     bool resetXruns;
+    bool rackTrueBypass;
     bool preferPluginBridges;
     bool preferUIBridges;
     bool preventBadBehaviour;

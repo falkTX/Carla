@@ -583,6 +583,7 @@ struct CarlaSettingsW::PrivateData {
 
         ui.sb_engine_max_params->setValue(static_cast<int>(host.maxParameters));
         ui.cb_engine_reset_xruns->setChecked(host.resetXruns);
+        ui.cb_engine_rack_true_bypass->setChecked(host.rackTrueBypass);
         ui.ch_engine_manage_uis->setChecked(host.manageUIs);
         ui.ch_engine_prefer_ui_bridges->setChecked(host.preferUIBridges);
         ui.sb_engine_ui_bridges_timeout->setValue(host.uiBridgesTimeout);
@@ -826,6 +827,7 @@ struct CarlaSettingsW::PrivateData {
         host.exportLV2           = ui.ch_exp_export_lv2->isChecked();
         host.forceStereo         = ui.ch_engine_force_stereo->isChecked();
         host.resetXruns          = ui.cb_engine_reset_xruns->isChecked();
+        host.rackTrueBypass      = ui.cb_engine_rack_true_bypass->isChecked();
         host.maxParameters       = static_cast<uint>(std::max(0, ui.sb_engine_max_params->value()));
         host.manageUIs           = ui.ch_engine_manage_uis->isChecked();
         host.preferPluginBridges = ui.ch_engine_prefer_plugin_bridges->isChecked();
@@ -842,6 +844,7 @@ struct CarlaSettingsW::PrivateData {
         settings.setValue(CARLA_KEY_MAIN_SHOW_LOGS,               host.showLogs);
         settings.setValue(CARLA_KEY_ENGINE_MAX_PARAMETERS,        host.maxParameters);
         settings.setValue(CARLA_KEY_ENGINE_RESET_XRUNS,           host.resetXruns);
+        settings.setValue(CARLA_KEY_ENGINE_RACK_TRUE_BYPASS,      host.rackTrueBypass);
         settings.setValue(CARLA_KEY_ENGINE_MANAGE_UIS,            host.manageUIs);
         settings.setValue(CARLA_KEY_ENGINE_PREFER_PLUGIN_BRIDGES, host.preferPluginBridges);
         settings.setValue(CARLA_KEY_ENGINE_PREFER_UI_BRIDGES,     host.preferUIBridges);
@@ -1009,6 +1012,7 @@ struct CarlaSettingsW::PrivateData {
 
             ui.sb_engine_max_params->setValue(CARLA_DEFAULT_MAX_PARAMETERS);
             ui.cb_engine_reset_xruns->setChecked(CARLA_DEFAULT_RESET_XRUNS);
+            ui.cb_engine_rack_true_bypass->setChecked(CARLA_DEFAULT_RACK_TRUE_BYPASS);
             ui.ch_engine_uis_always_on_top->setChecked(CARLA_DEFAULT_UIS_ALWAYS_ON_TOP);
             ui.ch_engine_prefer_ui_bridges->setChecked(CARLA_DEFAULT_PREFER_UI_BRIDGES);
             ui.sb_engine_ui_bridges_timeout->setValue(CARLA_DEFAULT_UI_BRIDGES_TIMEOUT);

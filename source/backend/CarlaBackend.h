@@ -1555,7 +1555,12 @@ typedef enum {
     /*!
      * Treat loaded plugins as standalone (that is, there is no host UI to manage them)
      */
-    ENGINE_OPTION_PLUGINS_ARE_STANDALONE = 35
+    ENGINE_OPTION_PLUGINS_ARE_STANDALONE = 35,
+
+    /*!
+     * Pass audio through deactivated plugins when in Continuous Rack mode.
+     */
+    ENGINE_OPTION_RACK_TRUE_BYPASS = 36
 
 } EngineOption;
 

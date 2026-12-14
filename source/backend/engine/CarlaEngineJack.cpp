@@ -936,6 +936,9 @@ public:
 
         if (getProcessMode() == ENGINE_PROCESS_MODE_MULTIPLE_CLIENTS)
         {
+            if (! willClose && getEngine().getOptions().rackTrueBypass)
+                return;
+
             if (fJackClient != nullptr && isActive())
             {
                 try {
@@ -2987,7 +2990,16 @@ protected:
             {
                 if (CarlaPluginPtr plugin = pData->plugins[i].plugin)
                 {
-                    if (plugin->isEnabled() && plugin->tryLock(fFreewheel))
+                    if (! plugin->isEnabled() || ! plugin->isActive())
+                    {
+                        if (pData->options.rackTrueBypass && plugin->tryLock(fFreewheel))
+                        {
+                            plugin->initBuffers();
+                            bypassPlugin(plugin, nframes);
+                            plugin->unlock();
+                        }
+                    }
+                    else if (plugin->tryLock(fFreewheel))
                     {
                         plugin->initBuffers();
                         processPlugin(plugin, nframes);
@@ -4072,6 +4084,43 @@ private:
 
     // -------------------------------------------------------------------
 
+    void bypassPlugin(CarlaPluginPtr& plugin, const uint32_t nframes)
+    {
+        const uint32_t audioInCount  = plugin->getAudioInCount();
+        const uint32_t audioOutCount = plugin->getAudioOutCount();
+        const uint32_t copyCount     = std::min(audioInCount, audioOutCount);
+
+        for (uint32_t i=0; i < copyCount; ++i)
+        {
+            CarlaEngineAudioPort* const inPort  = plugin->getAudioInPort(i);
+            CarlaEngineAudioPort* const outPort = plugin->getAudioOutPort(i);
+
+            if (inPort != nullptr && outPort != nullptr)
+            {
+                if (const float* const inBuf = inPort->getBuffer())
+                    if (float* const outBuf = outPort->getBuffer())
+                        if (inBuf != outBuf)
+                            carla_copyFloats(outBuf, inBuf, nframes);
+            }
+        }
+
+        // If mono-in -> stereo-out (1 in, 2 out), duplicate channel 0 to channel 1
+        if (audioInCount == 1 && audioOutCount == 2)
+        {
+            CarlaEngineAudioPort* const inPort  = plugin->getAudioInPort(0);
+            CarlaEngineAudioPort* const outPort = plugin->getAudioOutPort(1);
+
+            if (inPort != nullptr && outPort != nullptr)
+            {
+                if (const float* const inBuf = inPort->getBuffer())
+                    if (float* const outBuf = outPort->getBuffer())
+                        carla_copyFloats(outBuf, inBuf, nframes);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------
+
     void processPlugin(CarlaPluginPtr& plugin, const uint32_t nframes)
     {
 #ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
@@ -4444,10 +4493,21 @@ private:
         CARLA_SAFE_ASSERT_RETURN(pluginPtr != nullptr, 0);
 
         CarlaPluginPtr plugin = *pluginPtr;
-        CARLA_SAFE_ASSERT_RETURN(plugin.get() != nullptr && plugin->isEnabled(), 0);
+        CARLA_SAFE_ASSERT_RETURN(plugin.get() != nullptr, 0);
 
         CarlaEngineJack* const engine((CarlaEngineJack*)plugin->getEngine());
         CARLA_SAFE_ASSERT_RETURN(engine != nullptr, 0);
+
+        if (! plugin->isEnabled() || ! plugin->isActive())
+        {
+            if (engine->getOptions().rackTrueBypass && plugin->tryLock(engine->fFreewheel))
+            {
+                plugin->initBuffers();
+                engine->bypassPlugin(plugin, nframes);
+                plugin->unlock();
+            }
+            return 0;
+        }
 
         if (plugin->tryLock(engine->fFreewheel))
         {

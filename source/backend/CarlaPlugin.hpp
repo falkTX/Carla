@@ -117,6 +117,12 @@ public:
     bool isEnabled() const noexcept;
 
     /*!
+     * Check if plugin is active.
+     * @see setActive()
+     */
+    bool isActive() const noexcept;
+
+    /*!
      * Get the plugin's internal name.
      * This name is unique within all plugins in an engine.
      *
