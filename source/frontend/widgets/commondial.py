@@ -48,6 +48,7 @@ class CommonDial(QDial):
     MODE_LINEAR = 1
 
     # signals
+    ctrlClicked = pyqtSignal()
     dragStateChanged = pyqtSignal(bool)
     realValueChanged = pyqtSignal(float)
 
@@ -201,6 +202,11 @@ class CommonDial(QDial):
         QDial.leaveEvent(self, event)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and (event.modifiers() & Qt.ControlModifier):
+            self.ctrlClicked.emit()
+            event.accept()
+            return
+
         if self.fDialMode == self.MODE_DEFAULT:
             QDial.mousePressEvent(self, event)
             return

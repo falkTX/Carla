@@ -1040,6 +1040,9 @@ ENGINE_OPTION_CLIENT_NAME_PREFIX = 34
 # Treat loaded plugins as standalone (that is, there is no host UI to manage them)
 ENGINE_OPTION_PLUGINS_ARE_STANDALONE = 35
 
+# Pass audio through deactivated plugins when in Continuous Rack mode
+ENGINE_OPTION_RACK_TRUE_BYPASS = 36
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Engine Process Mode
 # Engine process mode.
@@ -1563,6 +1566,7 @@ class CarlaHostMeta():
         self.manageUIs           = False
         self.maxParameters       = 0
         self.resetXruns          = False
+        self.rackTrueBypass      = False
         self.preferPluginBridges = False
         self.preferUIBridges     = False
         self.preventBadBehaviour = False

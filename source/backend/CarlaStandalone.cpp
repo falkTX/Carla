@@ -372,6 +372,7 @@ static void carla_engine_init_common(const CarlaHostStandalone& standalone, Carl
     engine->setOption(CB::ENGINE_OPTION_CLIENT_NAME_PREFIX, 0, standalone.engineOptions.clientNamePrefix);
 
     engine->setOption(CB::ENGINE_OPTION_PLUGINS_ARE_STANDALONE, standalone.engineOptions.pluginsAreStandalone, nullptr);
+    engine->setOption(CB::ENGINE_OPTION_RACK_TRUE_BYPASS, standalone.engineOptions.rackTrueBypass, nullptr);
 #endif // BUILD_BRIDGE
 }
 
@@ -974,6 +975,11 @@ void carla_set_engine_option(CarlaHostHandle handle, EngineOption option, int va
         case CB::ENGINE_OPTION_PLUGINS_ARE_STANDALONE:
             CARLA_SAFE_ASSERT_RETURN(value == 0 || value == 1,);
             shandle.engineOptions.pluginsAreStandalone = (value != 0);
+            break;
+
+        case CB::ENGINE_OPTION_RACK_TRUE_BYPASS:
+            CARLA_SAFE_ASSERT_RETURN(value == 0 || value == 1,);
+            shandle.engineOptions.rackTrueBypass = (value != 0);
             break;
         }
     }

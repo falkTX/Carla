@@ -1058,6 +1058,13 @@
               </property>
              </widget>
             </item>
+            <item>
+              <widget class="QCheckBox" name="cb_engine_rack_true_bypass">
+               <property name="text">
+                <string>Power button acts as True Bypass</string>
+               </property>
+              </widget>
+             </item>
            </layout>
           </widget>
          </item>

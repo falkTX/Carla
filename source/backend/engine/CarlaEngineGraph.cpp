@@ -991,8 +991,19 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
     {
         const CarlaPluginPtr plugin = data->plugins[i].plugin;
 
-        if (plugin.get() == nullptr || ! plugin->isEnabled() || ! plugin->tryLock(isOffline))
+        if (plugin.get() == nullptr)
             continue;
+
+        if (! plugin->isEnabled() || ! plugin->isActive())
+        {
+            if (data->options.rackTrueBypass && ! processed)
+            {
+                carla_copyFloats(outBufReal[0], inBuf0, frames);
+                carla_copyFloats(outBufReal[1], inBuf1, frames);
+                processed = true;
+            }
+            continue;
+        }
 
         if (processed)
         {
@@ -1538,11 +1549,22 @@ public:
     {
         const CarlaPluginPtr plugin = fPlugin;
 
-        if (plugin.get() == nullptr || !plugin->isEnabled() || !plugin->tryLock(kEngine->isOffline()))
+        if (plugin.get() == nullptr || !plugin->tryLock(kEngine->isOffline()))
         {
             audio.clear();
             cvOut.clear();
             midi.clear();
+            return;
+        }
+
+        if (!plugin->isEnabled() || !plugin->isActive())
+        {
+            if (!kEngine->getOptions().rackTrueBypass)
+                audio.clear();
+
+            cvOut.clear();
+            midi.clear();
+            plugin->unlock();
             return;
         }
 

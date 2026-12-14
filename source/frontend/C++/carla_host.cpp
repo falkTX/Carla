@@ -101,6 +101,7 @@ CarlaHost::CarlaHost()
       manageUIs(false),
       maxParameters(0),
       resetXruns(false),
+      rackTrueBypass(false),
       preferPluginBridges(false),
       preferUIBridges(false),
       preventBadBehaviour(false),
@@ -2559,6 +2560,7 @@ void loadHostSettings(CarlaHost& host)
     host.manageUIs = settings.valueBool(CARLA_KEY_ENGINE_MANAGE_UIS, CARLA_DEFAULT_MANAGE_UIS);
     host.maxParameters = settings.valueUInt(CARLA_KEY_ENGINE_MAX_PARAMETERS, CARLA_DEFAULT_MAX_PARAMETERS);
     host.resetXruns = settings.valueBool(CARLA_KEY_ENGINE_RESET_XRUNS, CARLA_DEFAULT_RESET_XRUNS);
+    host.rackTrueBypass = settings.valueBool(CARLA_KEY_ENGINE_RACK_TRUE_BYPASS, CARLA_DEFAULT_RACK_TRUE_BYPASS);
     host.forceStereo = settings.valueBool(CARLA_KEY_ENGINE_FORCE_STEREO, CARLA_DEFAULT_FORCE_STEREO);
     host.preferPluginBridges = settings.valueBool(CARLA_KEY_ENGINE_PREFER_PLUGIN_BRIDGES, CARLA_DEFAULT_PREFER_PLUGIN_BRIDGES);
     host.preferUIBridges = settings.valueBool(CARLA_KEY_ENGINE_PREFER_UI_BRIDGES, CARLA_DEFAULT_PREFER_UI_BRIDGES);

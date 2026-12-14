@@ -215,6 +215,7 @@ class AbstractPluginSlot(QFrame, PluginEditParentMeta):
 
         self.fIsActive   = False
         self.fIsSelected = False
+        self.fSavedDryWet = 1.0
 
         self.fLastGreenLedState = False
         self.fLastBlueLedState  = False
@@ -631,6 +632,8 @@ class AbstractPluginSlot(QFrame, PluginEditParentMeta):
             paramWidget.customContextMenuRequested.connect(self.slot_knobCustomMenu)
             paramWidget.dragStateChanged.connect(self.slot_parameterDragStateChanged)
             paramWidget.realValueChanged.connect(self.slot_parameterValueChanged)
+            if paramIndex == PARAMETER_DRYWET:
+                paramWidget.ctrlClicked.connect(self.slot_toggleDryWetBypass)
             paramWidget.blockSignals(True)
             paramWidget.setValue(self.host.get_internal_parameter_value(self.fPluginId, paramIndex))
             paramWidget.blockSignals(False)
@@ -1286,6 +1289,22 @@ class AbstractPluginSlot(QFrame, PluginEditParentMeta):
         # -------------------------------------------------------------
 
     @pyqtSlot()
+    def slot_toggleDryWetBypass(self):
+        for paramIndex, paramWidget in self.fParameterList:
+            if paramIndex != PARAMETER_DRYWET:
+                continue
+
+            current = paramWidget.rvalue()
+            if current > 0.001:
+                self.fSavedDryWet = current
+                newValue = 0.0
+            else:
+                newValue = self.fSavedDryWet if self.fSavedDryWet > 0.001 else 1.0
+
+            paramWidget.setValue(newValue, True)
+            break
+
+    @pyqtSlot()
     def slot_knobCustomMenu(self):
         sender  = self.sender()
         index   = sender.fIndex
@@ -1319,6 +1338,11 @@ class AbstractPluginSlot(QFrame, PluginEditParentMeta):
             textMaxim = self.tr("Set to Maximum (%f)" % maximum)
 
         menu = QMenu(self)
+        actToggleBypass = None
+        if index == PARAMETER_DRYWET:
+            actToggleBypass = menu.addAction(self.tr("Toggle Bypass (0% / Restore)\tCtrl+Click"))
+            menu.addSeparator()
+
         actReset = menu.addAction(textReset)
         menu.addSeparator()
         actMinimum = menu.addAction(textMinim)
