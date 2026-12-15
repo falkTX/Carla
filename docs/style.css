@@ -27,8 +27,7 @@ body,
 h1,
 h2,
 h3,
-p,
-figure {
+p {
   margin: 0;
 }
 body {
@@ -157,6 +156,10 @@ footer {
   font-size: 14px;
   flex-wrap: wrap;
 }
+.credits > span::after {
+  content: "·";
+  margin-inline: 8px;
+}
 footer a {
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -192,8 +195,8 @@ footer a {
     gap: 16px;
     font-size: 14px;
   }
-  .links .extra {
-    display: none;
+  nav .github {
+    padding: 7px 12px;
   }
   .brand {
     font-size: 22px;
@@ -218,7 +221,24 @@ footer a {
     padding: 13px;
   }
   footer {
-    gap: 12px;
+    flex-direction: column;
+    padding: 18px 0;
+    gap: 2px;
+  }
+  footer .credits {
+    font-size: 13px;
+    text-align: center;
+  }
+  footer .links {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0 24px;
+    color: var(--ink);
+  }
+  footer a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
   .mono,
   small {
@@ -248,7 +268,10 @@ h1 em,
 small {
   color: var(--a);
 }
-.navcta {
+.github {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   border: 1px solid #6f786e;
   border-radius: 30px;
   padding: 8px 19px;
@@ -263,8 +286,9 @@ small {
 }
 .hero canvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  right: 0;
+  bottom: 0;
+  width: 57.5%;
   height: 100%;
   z-index: -1;
 }
@@ -335,11 +359,52 @@ h1 em {
 }
 .spec .wrap {
   display: flex;
-  justify-content: space-between;
-  gap: 20px;
+  align-items: center;
+  gap: 32px;
   padding: 23px 0;
   color: #aab2ad;
+}
+.spec span {
+  flex: none;
+}
+.formats {
+  flex: 1;
+  min-width: 0;
+}
+.format-list {
+  display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+.format-list[aria-hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .formats.scrolling {
+    overflow: hidden;
+    mask-image: linear-gradient(to right, transparent, black 6%, black 94%, transparent);
+  }
+  .scrolling .format-track {
+    display: flex;
+    width: max-content;
+    min-width: 200%;
+  }
+  .scrolling .format-list {
+    display: flex;
+    flex: 1;
+    flex-wrap: nowrap;
+    justify-content: space-around;
+    gap: 0;
+  }
+  .scrolling b {
+    padding-inline: clamp(24px, 4vw, 56px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .format-track {
+    transform: none !important;
+  }
 }
 .spec b {
   color: #eef2ee;
@@ -355,13 +420,20 @@ h1 em {
 .grid p {
   color: var(--muted);
 }
-figure {
+.screenshots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 24px;
+}
+.screenshots a {
+  cursor: zoom-in;
   background: linear-gradient(125deg, #2c3932, #141f1b);
-  padding: 4% 5% 0;
+  padding: 20px 4% 0;
   border-radius: 22px;
   overflow: hidden;
 }
-figure img {
+.screenshots img {
+  margin-top: 16px;
   border-radius: 11px 11px 0 0;
   box-shadow: 0 0 45px #04080799;
   clip-path: inset(0 0 0 0 round 10px 10px 0 0);
@@ -376,6 +448,10 @@ footer {
   .hero .wrap {
     padding: 55px 0 255px;
   }
+  .hero canvas {
+    width: 100%;
+    height: 294px;
+  }
   .hero button {
     bottom: 12px;
   }
@@ -386,13 +462,10 @@ footer {
     font-size: clamp(51px, 12.5vw, 78px);
   }
   .spec .wrap {
-    gap: 12px 8px;
+    display: block;
   }
-  .spec span:first-child {
-    width: 100%;
-  }
-  .navcta {
-    padding: 6px 12px;
+  .formats {
+    margin-top: 12px;
   }
   .actions {
     gap: 18px;
@@ -423,6 +496,9 @@ footer {
 }
 
 @media (max-width: 360px) {
+  nav a[href="#features"] {
+    display: none;
+  }
   .files {
     grid-template-columns: 1fr;
   }

@@ -9,7 +9,7 @@
       content="Franca is an open-source, rack-based audio plugin host for Linux, forked from Carla, for systemwide audio processing over PipeWire and JACK."
     />
     <link rel="icon" type="image/png" href="assets/franca.png" />
-    <link rel="stylesheet" href="style.css?v=studio" />
+    <link rel="stylesheet" href="style.css?v=workspace" />
   </head>
   <body id="top">
     <a class="skip-link" href="#content">Skip to content</a>
@@ -30,9 +30,13 @@
         Franca</a
       >
       <div class="links">
-        <a class="extra" href="#features">Features</a
-        ><a href="https://github.com/D35P4C1T0/Franca">GitHub ↗</a
-        ><a class="navcta" href="#install">Download</a>
+        <a href="#features">Features</a>
+        <a class="github" href="https://github.com/D35P4C1T0/Franca">
+          <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/>
+          </svg>
+          GitHub
+        </a>
       </div>
     </nav>
     <main id="content">
@@ -50,46 +54,62 @@
               >Get Franca
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
-            ><a href="#features">Explore the rack ↓</a>
+            ><a href="#features">Explore features</a>
           </div>
         </div>
-        <button class="mono" type="button" hidden></button>
+        <button class="mono" type="button" hidden>
+          <span aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+              <path />
+            </svg>
+          </span>
+        </button>
       </section>
       <div class="spec">
         <div class="wrap mono">
-          <span>Plugin formats</span><b>LV2</b><b>VST3</b><b>CLAP</b><b>JSFX</b><b>LADSPA</b><b>VST2</b
-          ><b>SFZ</b>
+          <span>Plugin formats</span>
+          <div class="formats">
+            <div class="format-track">
+              <div class="format-list">
+                <b>LV2</b><b>VST3</b><b>CLAP</b><b>JSFX</b><b>LADSPA</b><b>VST2</b><b>SFZ</b>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <section class="wrap section" id="features">
-        <h2>Inside the rack.</h2>
+        <h2>Inside Franca.</h2>
         <div class="grid">
           <article>
-            <small>01 / Stack</small>
-            <h3>Drag to reorder</h3>
-            <p>Move effects up or down the chain. Adjust wet mix and volume directly on supported plugins.</p>
+            <small>01 / Rack search</small>
+            <h3>Find a plugin in context</h3>
+            <p>Press Ctrl+F in the rack and type a plugin name. Enter jumps to the next match while the
+              rest of your chain stays visible.</p>
           </article>
           <article>
-            <small>02 / Shape</small>
-            <h3>Open the real editor</h3>
-            <p>
-              Use a JSFX script’s own knobs and meters, or double-click its row for the standard controls.
-            </p>
+            <small>02 / Split view</small>
+            <h3>Route and mix side by side</h3>
+            <p>Press Alt+3 to open the patchbay beside the rack. Connect ports and watch each plugin’s
+              input and output meters as you go.</p>
           </article>
           <article>
-            <small>03 / Route</small>
-            <h3>Follow the signal</h3>
-            <p>Open the patchbay beside the rack to connect PipeWire or JACK ports while watching levels.</p>
+            <small>03 / Undo and redo</small>
+            <h3>Take back a change</h3>
+            <p>Moved the wrong effect or unplugged a cable? Ctrl+Z undoes edits in both the rack and
+              the patchbay. Ctrl+Y puts them back.</p>
           </article>
         </div>
-        <figure>
-          <img
-            width="1180"
-            height="720"
-            src="assets/rack-dark.png"
-            alt="Franca’s dark rack with a five-plugin voice chain"
-          />
-        </figure>
+        <div class="screenshots">
+          <a href="assets/rack-dark.png">
+            <span class="mono">Rack</span>
+            <img width="1180" height="720" src="assets/rack-dark.png" alt="Five plugins in a voice processing chain" />
+          </a>
+          <a href="assets/patchbay-live-keys.png">
+            <span class="mono">Patchbay</span>
+            <img width="1180" height="720" src="assets/patchbay-live-keys.png"
+              alt="Stereo audio routed through dynamics and delay, mixed with a MIDI-controlled electric piano at the limiter" />
+          </a>
+        </div>
       </section>
       <section id="install" class="section">
         <div class="wrap">
@@ -129,20 +149,21 @@
                 aria-hidden="true"
               >
                 <path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5" /></svg></a
-            ><a class="btn" href="https://github.com/D35P4C1T0/Franca/releases/tag/v2.7.0">Release notes ↗</a>
+            ><a class="btn" href="https://github.com/D35P4C1T0/Franca/releases/tag/v2.7.0">Release notes</a>
           </div>
         </div>
       </section>
     </main>
     <footer id="about" class="wrap">
-      <span
-        >Franca &nbsp;·&nbsp; Built on <a href="https://github.com/falkTX/Carla">Carla</a> &nbsp;·&nbsp;
-        <a href="https://github.com/D35P4C1T0/Franca/blob/main/doc/GPL.txt">GPL v2 or later</a></span
-      >
+      <div class="credits">
+        <span>Franca</span>
+        <span>Built on <a href="https://github.com/falkTX/Carla">Carla</a></span>
+        <a href="https://github.com/D35P4C1T0/Franca/blob/main/doc/GPL.txt">GPL v2 or later</a>
+      </div>
       <div class="links">
         <a href="https://github.com/D35P4C1T0/Franca/blob/main/INSTALL.md">Install guide</a
         ><a href="https://github.com/D35P4C1T0/Franca/issues">Issues</a
-        ><a href="https://github.com/D35P4C1T0/Franca">GitHub ↗</a>
+        ><a href="https://github.com/D35P4C1T0/Franca">GitHub</a>
       </div>
     </footer>
     <script src="assets/vendor/anime-5.0.1.min.js"></script>
@@ -150,51 +171,63 @@
       const c = document.querySelector("canvas"),
         ctx = c.getContext("2d"),
         toggle = document.querySelector(".hero button");
+      const motionIcon = toggle.querySelector("path");
+      const motionLabel = toggle.appendChild(document.createTextNode(""));
       const reduced = matchMedia("(prefers-reduced-motion: reduce)");
       const wave = { phase: 0 };
       let run = !reduced.matches,
         visible = false;
 
-      // Split sin(position + phase) so each line needs only six trig calls for the signal per frame.
-      const samples = Array.from({ length: 101 }, (_, i) => {
-        const t = i / 100;
-        const envelope = Math.exp(-10 * (t - 0.65) ** 2);
-        return {
-          t,
-          sinA: 0.72 * envelope * Math.sin(9.3 * t),
-          cosA: 0.72 * envelope * Math.cos(9.3 * t),
-          sinB: 0.31 * envelope * Math.sin(17 * t),
-          cosB: 0.31 * envelope * Math.cos(17 * t),
-          sinC: 0.17 * Math.sin(13 * t),
-          cosC: 0.17 * Math.cos(13 * t),
-        };
-      });
+      const mobile = matchMedia("(max-width: 950px)");
+      let frame, columns;
 
-      function paint() {
-        const { phase } = wave;
-        const w = c.clientWidth,
-          h = c.clientHeight,
-          m = matchMedia("(max-width:950px)").matches;
-        // Render at CSS pixel resolution to keep high-density screens within the frame budget.
-        if (c.width !== w || c.height !== h) {
-          c.width = w;
-          c.height = h;
-        }
-        ctx.clearRect(0, 0, w, h);
-        const l = m ? -0.12 * w : w * 0.425,
-          range = w - l,
-          y0 = m ? h - 147 : h * 0.49,
-          amp = m ? 93 : h * 0.35;
-        const g = ctx.createLinearGradient(l, 0, w, 0);
+      // Cache the gradient and spatial part of each sine wave at display resolution.
+      function prepare(width, height, compact) {
+        c.width = width;
+        c.height = height;
+        frame = ctx.createImageData(width, height);
+        const left = compact ? -0.12 * width : 0;
+        const g = ctx.createLinearGradient(left, 0, width, 0);
         g.addColorStop(0, "#ccff6400");
         g.addColorStop(0.24, "#aeff5877");
         g.addColorStop(0.57, "#c7ff60");
         g.addColorStop(0.83, "#6df4a3");
         g.addColorStop(1, "#23cdc9");
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 0.85;
-        for (let j = 0; j < 90; j++) {
-          const v = j / 89;
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, width, 1);
+        const colors = ctx.getImageData(0, 0, width, 1).data;
+        columns = Array.from({ length: width }, (_, x) => {
+          const t = (x + 0.5 - left) / (width - left);
+          const envelope = Math.exp(-10 * (t - 0.65) ** 2);
+          return {
+            red: colors[4 * x], green: colors[4 * x + 1], blue: colors[4 * x + 2],
+            alpha: colors[4 * x + 3] / 255,
+            sinA: 0.72 * envelope * Math.sin(9.3 * t),
+            cosA: 0.72 * envelope * Math.cos(9.3 * t),
+            sinB: 0.31 * envelope * Math.sin(17 * t),
+            cosB: 0.31 * envelope * Math.cos(17 * t),
+            sinC: 0.17 * Math.sin(13 * t),
+            cosC: 0.17 * Math.cos(13 * t),
+          };
+        });
+      }
+
+      function paint() {
+        const { phase } = wave;
+        const w = c.clientWidth, h = c.clientHeight;
+        if (!w || !h) return;
+        // Limit pixel work on large displays without dropping any curves.
+        const scale = Math.min(devicePixelRatio, 2, Math.max(1, Math.sqrt(1_600_000 / (w * h))));
+        const width = Math.round(w * scale), height = Math.round(h * scale);
+        const compact = mobile.matches;
+        if (!frame || c.width !== width || c.height !== height) prepare(width, height, compact);
+        const pixels = frame.data;
+        pixels.fill(0);
+        const y0 = compact ? height - 147 * scale : height * 0.49;
+        const amp = compact ? 93 * scale : height * 0.35;
+        const lines = compact ? 48 : 64;
+        for (let j = 0; j < lines; j++) {
+          const v = j / (lines - 1);
           const a = phase + v * 3.1,
             b = phase * 0.6 - v * 2.9,
             offset = phase + v * 2;
@@ -202,24 +235,34 @@
           const sinB = Math.sin(b), cosB = Math.cos(b);
           const sinC = Math.sin(offset), cosC = Math.cos(offset);
           const baseline = y0 + (v - 0.5) * amp * 0.25;
-          ctx.beginPath();
-          for (const point of samples) {
+          const opacity = 0.25 + 0.3 * Math.sin(v * Math.PI);
+          let previous;
+          for (let x = 0; x < width; x++) {
+            const point = columns[x];
             const signal =
               point.sinA * cosA + point.cosA * sinA +
               point.sinB * cosB + point.cosB * sinB +
               point.sinC * cosC + point.cosC * sinC;
-            ctx.lineTo(l + point.t * range, baseline + amp * signal);
+            const y = baseline + amp * signal;
+            // Cover the stroke perpendicular to its slope, smoothing only the edges.
+            const slope = x ? y - previous : 0;
+            previous = y;
+            const normal = 1 / Math.sqrt(1 + slope * slope);
+            const radius = 0.55 * scale + 0.5;
+            const start = Math.max(0, Math.floor(y - radius / normal));
+            const end = Math.min(height, Math.ceil(y + radius / normal));
+            for (let row = start; row < end; row++) {
+              const coverage = Math.min(1, radius - Math.abs(row + 0.5 - y) * normal);
+              if (coverage <= 0) continue;
+              const i = 4 * (row * width + x);
+              pixels[i] = point.red;
+              pixels[i + 1] = point.green;
+              pixels[i + 2] = point.blue;
+              pixels[i + 3] += (255 - pixels[i + 3]) * point.alpha * opacity * coverage;
+            }
           }
-          ctx.globalAlpha = 0.35 + 0.44 * Math.sin(v * Math.PI);
-          ctx.stroke();
         }
-
-        // Color the combined strokes in one pass.
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = "source-in";
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, w, h);
-        ctx.globalCompositeOperation = "source-over";
+        ctx.putImageData(frame, 0, 0);
       }
 
       new ResizeObserver(paint).observe(c);
@@ -236,6 +279,21 @@
         onRender: paint,
       });
 
+      // Two identical lists make the end of each pass match its first frame.
+      const track = document.querySelector(".format-track");
+      const copy = track.firstElementChild.cloneNode(true);
+      copy.setAttribute("aria-hidden", "true");
+      track.append(copy);
+      const scrollFormats = anime.waapi.animate(track, {
+        transform: ["translateX(0%)", "translateX(-50%)"],
+        duration: 48000,
+        ease: "linear",
+        loop: true,
+        autoplay: false,
+      });
+
+      track.parentElement.classList.add("scrolling");
+
       const entrances = new Set();
       function reveal(targets) {
         if (!run || reduced.matches) return;
@@ -251,14 +309,13 @@
       }
 
       function syncMotion() {
+        if (run && !reduced.matches) scrollFormats.play();
+        else scrollFormats.pause();
         if (run && visible) waveform.resume();
         else waveform.pause();
         if (!run) entrances.forEach((animation) => animation.complete());
-        toggle.innerHTML =
-          '<span aria-hidden="true">' +
-          (run ? "Ⅱ" : "▶") +
-          "</span>" +
-          (run ? "Pause motion" : "Play motion");
+        motionIcon.setAttribute("d", run ? "M4 3h3v10H4zM9 3h3v10H9z" : "M4 2l10 6-10 6z");
+        motionLabel.data = run ? "Pause motion" : "Play motion";
       }
       toggle.hidden = false;
       toggle.onclick = () => {
