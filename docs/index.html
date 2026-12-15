@@ -145,26 +145,41 @@
         ><a href="https://github.com/D35P4C1T0/Franca">GitHub ↗</a>
       </div>
     </footer>
+    <script src="assets/vendor/anime-5.0.1.min.js"></script>
     <script>
       const c = document.querySelector("canvas"),
         ctx = c.getContext("2d"),
         toggle = document.querySelector(".hero button");
       const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-      let phase = 0,
-        run = !reduced.matches,
-        raf,
-        visible = false,
-        last = 0;
+      const wave = { phase: 0 };
+      let run = !reduced.matches,
+        visible = false;
+
+      // Split sin(position + phase) so each line needs only six trig calls for the signal per frame.
+      const samples = Array.from({ length: 101 }, (_, i) => {
+        const t = i / 100;
+        const envelope = Math.exp(-10 * (t - 0.65) ** 2);
+        return {
+          t,
+          sinA: 0.72 * envelope * Math.sin(9.3 * t),
+          cosA: 0.72 * envelope * Math.cos(9.3 * t),
+          sinB: 0.31 * envelope * Math.sin(17 * t),
+          cosB: 0.31 * envelope * Math.cos(17 * t),
+          sinC: 0.17 * Math.sin(13 * t),
+          cosC: 0.17 * Math.cos(13 * t),
+        };
+      });
+
       function paint() {
+        const { phase } = wave;
         const w = c.clientWidth,
           h = c.clientHeight,
-          m = matchMedia("(max-width:950px)").matches,
-          d = Math.min(devicePixelRatio, 2);
-        if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) {
-          c.width = w * d;
-          c.height = h * d;
+          m = matchMedia("(max-width:950px)").matches;
+        // Render at CSS pixel resolution to keep high-density screens within the frame budget.
+        if (c.width !== w || c.height !== h) {
+          c.width = w;
+          c.height = h;
         }
-        ctx.setTransform(d, 0, 0, d, 0, 0);
         ctx.clearRect(0, 0, w, h);
         const l = m ? -0.12 * w : w * 0.425,
           range = w - l,
@@ -176,45 +191,74 @@
         g.addColorStop(0.57, "#c7ff60");
         g.addColorStop(0.83, "#6df4a3");
         g.addColorStop(1, "#23cdc9");
-        ctx.strokeStyle = g;
+        ctx.strokeStyle = "#fff";
         ctx.lineWidth = 0.85;
         for (let j = 0; j < 90; j++) {
           const v = j / 89;
+          const a = phase + v * 3.1,
+            b = phase * 0.6 - v * 2.9,
+            offset = phase + v * 2;
+          const sinA = Math.sin(a), cosA = Math.cos(a);
+          const sinB = Math.sin(b), cosB = Math.cos(b);
+          const sinC = Math.sin(offset), cosC = Math.cos(offset);
+          const baseline = y0 + (v - 0.5) * amp * 0.25;
           ctx.beginPath();
-          for (let i = 0; i <= 240; i++) {
-            const t = i / 240;
-            const env = Math.exp(-10 * (t - 0.65) ** 2),
-              y =
-                y0 +
-                amp *
-                  (env *
-                    (Math.sin(t * 9.3 + v * 3.1 + phase) * 0.72 +
-                      Math.sin(17 * t - v * 2.9 + phase * 0.6) * 0.31) +
-                    0.17 * Math.sin(13 * t + v * 2 + phase)) +
-                (v - 0.5) * amp * 0.25;
-            ctx.lineTo(l + t * range, y);
+          for (const point of samples) {
+            const signal =
+              point.sinA * cosA + point.cosA * sinA +
+              point.sinB * cosB + point.cosB * sinB +
+              point.sinC * cosC + point.cosC * sinC;
+            ctx.lineTo(l + point.t * range, baseline + amp * signal);
           }
           ctx.globalAlpha = 0.35 + 0.44 * Math.sin(v * Math.PI);
           ctx.stroke();
         }
+
+        // Color the combined strokes in one pass.
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-in";
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        ctx.globalCompositeOperation = "source-over";
       }
 
-      function tick(time) {
-        if (time - last >= 32) {
-          phase += Math.min(time - last, 50) * 0.00048;
-          last = time;
-          paint();
-        }
-        raf = requestAnimationFrame(tick);
+      new ResizeObserver(paint).observe(c);
+
+      // Five turns bring both the full-speed and 0.6-speed waves back into phase.
+      const cycle = 10 * Math.PI;
+      const waveform = anime.animate(wave, {
+        phase: cycle,
+        duration: cycle / 0.00048,
+        ease: "linear",
+        frameRate: 60,
+        loop: true,
+        autoplay: false,
+        onRender: paint,
+      });
+
+      const entrances = new Set();
+      function reveal(targets) {
+        if (!run || reduced.matches) return;
+        const entrance = anime.animate(targets, {
+          opacity: [0, 1],
+          y: [14, 0],
+          duration: 540,
+          delay: anime.stagger(65),
+          ease: "outCubic",
+          onComplete: (animation) => entrances.delete(animation),
+        });
+        entrances.add(entrance);
       }
+
       function syncMotion() {
-        cancelAnimationFrame(raf);
+        if (run && visible) waveform.resume();
+        else waveform.pause();
+        if (!run) entrances.forEach((animation) => animation.complete());
         toggle.innerHTML =
           '<span aria-hidden="true">' +
           (run ? "Ⅱ" : "▶") +
           "</span>" +
           (run ? "Pause motion" : "Play motion");
-        if (run && visible) raf = requestAnimationFrame(tick);
       }
       toggle.hidden = false;
       toggle.onclick = () => {
@@ -225,7 +269,13 @@
         run = !reduced.matches;
         syncMotion();
       };
-      new ResizeObserver(paint).observe(c);
+      reveal(".hero .wrap > *");
+      new IntersectionObserver(([entry], observer) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+        reveal(".grid article");
+      }).observe(document.querySelector(".grid"));
+
       new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting;
         syncMotion();
