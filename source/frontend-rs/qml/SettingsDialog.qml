@@ -641,8 +641,8 @@ Controls.ApplicationWindow {
                 text: qsTr("OK")
                 highlighted: true
                 onClicked: {
-                    win.controller.save_settings_json(JSON.stringify(win.draft));
-                    win.close();
+                    if (win.controller.save_settings_json(JSON.stringify(win.draft)))
+                        win.close();
                 }
             }
         }

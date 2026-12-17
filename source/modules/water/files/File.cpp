@@ -740,7 +740,10 @@ bool File::appendData (const void* const dataToAppend,
         return true;
 
     FileOutputStream out (*this, 8192);
-    return out.openedOk() && out.write (dataToAppend, numberOfBytes);
+    if (! out.openedOk() || ! out.write (dataToAppend, numberOfBytes))
+        return false;
+    out.flush();
+    return out.getStatus().wasOk();
 }
 
 bool File::replaceWithData (const void* const dataToWrite,

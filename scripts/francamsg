@@ -113,9 +113,10 @@ def resolve_socket(explicit_socket=None, instance_key=None):
 
 
 def send_request(sock_path, cmd, args=None, timeout=30.0):
-    payload = json.dumps({"v": PROTOCOL_VERSION, "cmd": cmd, "args": args or {}}) + "\n"
+    deadline_ms = int((time.time() + timeout) * 1000)
+    payload = json.dumps({"v": PROTOCOL_VERSION, "cmd": cmd, "args": args or {}, "deadline_ms": deadline_ms}) + "\n"
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
+    s.settimeout(timeout + 0.25)  # Allow the server to report whether execution started.
     try:
         s.connect(sock_path)
         s.sendall(payload.encode("utf-8"))

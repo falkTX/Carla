@@ -427,7 +427,7 @@ impl FrancaCore {
         };
         let autosave_path = PathBuf::from(&rec.autosave_path);
         if !autosave_path.is_file() {
-            mark_session_clean();
+            crate::session::mark_session_clean_at(&rec.manifest_path);
             self.pending.alerts.push((
                 "Recovery Unavailable".into(),
                 "The autosave file is no longer present on disk.".into(),
@@ -444,6 +444,12 @@ impl FrancaCore {
                 Some(PathBuf::from(&rec.project_path))
             };
             self.project_dirty = true;
+            match record_autosave_manifest(
+                self.project_filename.as_deref(), &autosave_path, !self.requires_save_as,
+            ) {
+                Ok(()) => crate::session::mark_session_clean_at(&rec.manifest_path),
+                Err(err) => logging::log_warn(&format!("Could not update recovery record: {err}")),
+            }
             logging::log_ui(&format!(
                 "Recovered session from autosave ({})",
                 rec.saved_at_display
@@ -452,8 +458,9 @@ impl FrancaCore {
     }
 
     pub fn dismiss_pending_recovery(&mut self) {
-        self.pending_recovery = None;
-        mark_session_clean();
+        if let Some(rec) = self.pending_recovery.take() {
+            crate::session::mark_session_clean_at(&rec.manifest_path);
+        }
     }
 
     pub fn start_engine(&mut self, silent: bool) {
@@ -521,7 +528,9 @@ impl FrancaCore {
             runner.cancel(utils);
             runner.apply_partial_cache_to_database(&mut self.db);
         }
-        let _ = self.settings.save();
+        if let Err(err) = self.settings.save() {
+            logging::log_error(&format!("Could not save settings: {err}"));
+        }
         mark_session_clean();
         if let Some(mut srv) = self.ipc_server.take() {
             srv.shutdown();
@@ -841,19 +850,36 @@ impl FrancaCore {
                         self.pending.rack_dirty = true;
                     }
                     self.pending.plugin_edit_dirty_ids.push(ev.plugin_id);
+                    if !self.project_dirty && !self.is_project_loading {
+                        let saved = if ev.value1 >= 0 {
+                            self.host.as_ref().is_some_and(|host| {
+                                let data = host.get_parameter_data(ev.plugin_id, ev.value1 as u32);
+                                data.ptype == PARAMETER_INPUT && data.hints & PARAMETER_IS_NOT_SAVED == 0
+                            })
+                        } else {
+                            (PARAMETER_CTRL_CHANNEL..=PARAMETER_ACTIVE).contains(&ev.value1)
+                        };
+                        if saved {
+                            self.mark_dirty();
+                        }
+                    }
                 }
             }
-            ENGINE_CALLBACK_PARAMETER_DEFAULT_CHANGED
-            | ENGINE_CALLBACK_PARAMETER_MAPPED_CONTROL_INDEX_CHANGED
+            ENGINE_CALLBACK_PARAMETER_MAPPED_CONTROL_INDEX_CHANGED
             | ENGINE_CALLBACK_PARAMETER_MIDI_CHANNEL_CHANGED
             | ENGINE_CALLBACK_PARAMETER_MAPPED_RANGE_CHANGED
             | ENGINE_CALLBACK_PROGRAM_CHANGED
-            | ENGINE_CALLBACK_MIDI_PROGRAM_CHANGED
+            | ENGINE_CALLBACK_MIDI_PROGRAM_CHANGED => {
+                self.mark_dirty();
+                self.pending.plugin_edit_dirty_ids.push(ev.plugin_id);
+            }
+            ENGINE_CALLBACK_PARAMETER_DEFAULT_CHANGED
             | ENGINE_CALLBACK_RELOAD_PARAMETERS
             | ENGINE_CALLBACK_RELOAD_PROGRAMS => {
                 self.pending.plugin_edit_dirty_ids.push(ev.plugin_id);
             }
             ENGINE_CALLBACK_OPTION_CHANGED => {
+                self.mark_dirty();
                 if let Some(slot) = self.slots.get_mut(ev.plugin_id as usize) {
                     let bit = ev.value1 as u32;
                     if ev.value2 != 0 {
@@ -1239,40 +1265,59 @@ impl FrancaCore {
 
     // --- Plugin actions with EditHistory ---
 
+    fn move_with_rollback(source: u32, target: u32, mut swap: impl FnMut(u32, u32) -> bool) -> u32 {
+        let mut cur = source;
+        while cur != target {
+            let next = if cur < target { cur + 1 } else { cur - 1 };
+            if !swap(cur, next) {
+                while cur != source {
+                    let prev = if cur < source { cur + 1 } else { cur - 1 };
+                    if !swap(cur, prev) {
+                        break;
+                    }
+                    cur = prev;
+                }
+                break;
+            }
+            cur = next;
+        }
+        cur
+    }
+
     fn move_plugin_raw(&mut self, source: u32, target: u32) -> u32 {
         let count = self.slots.len() as u32;
         if source == target || source >= count || target >= count {
             return source;
         }
         let Some(ref host) = self.host else { return source };
-        let mut cur = source;
-        let step: i32 = if target > source { 1 } else { -1 };
-        while cur != target {
-            let next = (cur as i32 + step) as u32;
-            if !host.switch_plugins(cur, next) {
-                let err = host.get_last_error();
-                self.pending
-                    .alerts
-                    .push(("Move Failed".into(), format!("Could not move plugin:\n{err}")));
-                break;
+        let cur = Self::move_with_rollback(source, target, |a, b| host.switch_plugins(a, b));
+        if cur != target {
+            let mut err = host.get_last_error();
+            if cur != source {
+                self.slots = (0..host.get_current_plugin_count())
+                    .map(|id| RackSlot::from_host(host, id)).collect();
+                self.history.clear();
+                self.mark_dirty();
+                self.refresh_patchbay();
+                self.pending.rack_dirty = true;
+                err.push_str(" The original order could not be restored. Undo history was cleared.");
             }
-            cur = next;
+            self.pending.alerts.push(("Move Failed".into(), err));
+            return cur;
         }
-        if cur != source {
-            let item = self.slots.remove(source as usize);
-            self.slots.insert(cur as usize, item);
-            for (i, slot) in self.slots.iter_mut().enumerate() {
-                slot.plugin_id = i as u32;
-            }
-            self.refresh_patchbay();
-            self.pending.rack_dirty = true;
+        let item = self.slots.remove(source as usize);
+        self.slots.insert(cur as usize, item);
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.plugin_id = i as u32;
         }
+        self.refresh_patchbay();
+        self.pending.rack_dirty = true;
         cur
     }
 
     pub fn move_plugin(&mut self, source: u32, target: u32) {
         let moved = self.move_plugin_raw(source, target);
-        if moved != source {
+        if moved == target && moved != source {
             self.mark_dirty();
             self.history.record(
                 "Move Effect",
@@ -1463,43 +1508,35 @@ impl FrancaCore {
         );
     }
 
-    pub fn remove_plugin(&mut self, plugin_id: u32) {
-        if self.can_restore_plugin(plugin_id) {
-            self.history.busy = true;
-            let snap = self
-                .host
-                .as_ref()
-                .ok_or_else(|| "Host unavailable".to_string())
-                .and_then(|h| PluginSnapshot::capture(h, plugin_id));
-            let ok = if snap.is_ok() {
-                let res = self.host.as_ref().is_some_and(|h| h.remove_plugin(plugin_id));
-                self.drain_engine_events();
-                res
-            } else {
-                false
-            };
-            self.history.busy = false;
-            if ok {
-                self.history.record(
-                    "Remove Effect",
-                    HistoryAction::RemovePlugin {
-                        plugin_id,
-                        snapshot: snap.ok(),
-                    },
-                    None,
-                );
-                return;
-            }
-        }
-        if let Some(ref host) = self.host {
-            if !host.remove_plugin(plugin_id) {
-                let err = host.get_last_error();
-                self.pending
-                    .alerts
-                    .push(("Remove Failed".into(), format!("Could not remove plugin:\n{err}")));
-            }
+    fn remove_with_snapshot(&mut self, plugin_id: u32) -> Result<PluginSnapshot, String> {
+        let host = self.host.as_ref().ok_or("Host unavailable")?;
+        let snapshot = PluginSnapshot::capture(host, plugin_id)?;
+        if !host.remove_plugin(plugin_id) {
+            return Err(host.get_last_error());
         }
         self.drain_engine_events();
+        Ok(snapshot)
+    }
+
+    pub fn remove_plugin(&mut self, plugin_id: u32) -> Result<(), String> {
+        if self.can_restore_plugin(plugin_id) {
+            self.history.busy = true;
+            let result = self.remove_with_snapshot(plugin_id);
+            self.history.busy = false;
+            let snapshot = result?;
+            self.history.record(
+                "Remove Effect",
+                HistoryAction::RemovePlugin { plugin_id, snapshot: Some(snapshot) },
+                None,
+            );
+        } else {
+            let host = self.host.as_ref().ok_or("Host unavailable")?;
+            if !host.remove_plugin(plugin_id) {
+                return Err(host.get_last_error());
+            }
+            self.drain_engine_events();
+        }
+        Ok(())
     }
 
     pub fn remove_all_plugins(&mut self) {
@@ -2085,23 +2122,7 @@ impl FrancaCore {
                 snapshot,
             } => {
                 if is_undo {
-                    let cap = self
-                        .host
-                        .as_ref()
-                        .ok_or_else(|| "Host unavailable".to_string())
-                        .and_then(|h| PluginSnapshot::capture(h, *plugin_id));
-                    match cap {
-                        Ok(s) => {
-                            *snapshot = Some(s);
-                            if self.host.as_ref().is_some_and(|h| h.remove_plugin(*plugin_id)) {
-                                self.drain_engine_events();
-                                Ok(())
-                            } else {
-                                Err("The effect could not be removed.".into())
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
+                    self.remove_with_snapshot(*plugin_id).map(|s| *snapshot = Some(s))
                 } else if let Some(ref snap) = *snapshot {
                     self.restore_plugin_snapshot(*plugin_id, snap)
                 } else {
@@ -2119,23 +2140,7 @@ impl FrancaCore {
                         Err("Missing snapshot to restore plugin.".into())
                     }
                 } else {
-                    let cap = self
-                        .host
-                        .as_ref()
-                        .ok_or_else(|| "Host unavailable".to_string())
-                        .and_then(|h| PluginSnapshot::capture(h, *plugin_id));
-                    match cap {
-                        Ok(s) => {
-                            *snapshot = Some(s);
-                            if self.host.as_ref().is_some_and(|h| h.remove_plugin(*plugin_id)) {
-                                self.drain_engine_events();
-                                Ok(())
-                            } else {
-                                Err("The effect could not be removed.".into())
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
+                    self.remove_with_snapshot(*plugin_id).map(|s| *snapshot = Some(s))
                 }
             }
             HistoryAction::PatchbayLink {
@@ -2813,6 +2818,24 @@ impl FrancaCore {
         serde_json::to_string(&dto).unwrap_or_else(|_| "{}".into())
     }
 
+    pub fn persist_preferences(&mut self) {
+        if let Err(err) = self.settings.save() {
+            self.pending.alerts.push(("Settings Error".into(), err));
+        }
+    }
+
+    pub fn save_settings(&mut self, updated: FrancaSettings) -> Result<(), String> {
+        updated.save()?;
+        self.settings = updated;
+        self.patchbay.canvas_width = self.settings.canvas_width as f32;
+        self.patchbay.canvas_height = self.settings.canvas_height as f32;
+        self.patchbay.use_bezier = self.settings.canvas_use_bezier;
+        self.patchbay.auto_hide_groups = self.settings.canvas_auto_hide_groups;
+        self.patchbay.hide_unused_ports = self.settings.canvas_hide_unused_ports;
+        self.pending.patchbay_dirty = true;
+        Ok(())
+    }
+
     pub fn settings_draft_json(&self) -> String {
         #[derive(Serialize)]
         struct SettingsPayload {
@@ -3024,6 +3047,9 @@ impl FrancaCore {
             None => return,
         };
         for item in pending {
+            if !item.try_start() {
+                continue;
+            }
             let resp = self.handle_ipc_request(&item.request);
             let _ = item.reply_tx.send(resp);
         }
@@ -3134,7 +3160,9 @@ impl FrancaCore {
                 let Some(pid) = args.get("plugin_id").and_then(Value::as_u64) else {
                     return IpcResponse::err("rack.remove requires 'plugin_id' or 'all': true");
                 };
-                self.remove_plugin(pid as u32);
+                if let Err(err) = self.remove_plugin(pid as u32) {
+                    return IpcResponse::err(err);
+                }
                 IpcResponse::ok(json!({ "plugin_count": self.slots.len() }))
             }
             "rack.active" => {
@@ -3242,10 +3270,11 @@ impl FrancaCore {
                 let Some(hide) = args.get("enabled").and_then(Value::as_bool) else {
                     return IpcResponse::err("patchbay.hide_unused requires boolean 'enabled'");
                 };
-                self.patchbay.hide_unused_ports = hide;
-                self.settings.canvas_hide_unused_ports = hide;
-                let _ = self.settings.save();
-                self.pending.patchbay_dirty = true;
+                let mut updated = self.settings.clone();
+                updated.canvas_hide_unused_ports = hide;
+                if let Err(err) = self.save_settings(updated) {
+                    return IpcResponse::err(err);
+                }
                 IpcResponse::ok(json!({ "hide_unused_ports": hide }))
             }
             "patchbay.mode" => {
@@ -3275,36 +3304,39 @@ impl FrancaCore {
                 "show_logs": self.settings.show_logs,
             })),
             "view.set" => {
+                let mut updated = self.settings.clone();
                 if let Some(v) = args.get("split_view").and_then(Value::as_bool) {
-                    self.settings.split_view = v;
+                    updated.split_view = v;
                 }
                 if let Some(r) = args.get("split_view_ratio").and_then(Value::as_f64) {
-                    self.settings.split_view_ratio = (r as f32).clamp(0.25, 0.80);
+                    updated.split_view_ratio = (r as f32).clamp(0.25, 0.80);
                 }
                 if let Some(d) = args.get("split_minimap_dock").and_then(Value::as_i64) {
-                    self.settings.split_minimap_dock = (d as i32).clamp(0, 2);
+                    updated.split_minimap_dock = (d as i32).clamp(0, 2);
                 }
                 if let Some(v) = args.get("show_toolbar").and_then(Value::as_bool) {
-                    self.settings.show_toolbar = v;
+                    updated.show_toolbar = v;
                 }
                 if let Some(v) = args.get("show_side_panel").and_then(Value::as_bool) {
-                    self.settings.show_side_panel = v;
+                    updated.show_side_panel = v;
                 }
                 if let Some(v) = args.get("show_meters").and_then(Value::as_bool) {
-                    self.settings.show_meters = v;
+                    updated.show_meters = v;
                 }
                 if let Some(v) = args.get("show_keyboard").and_then(Value::as_bool) {
-                    self.settings.show_keyboard = v;
+                    updated.show_keyboard = v;
                 }
                 if let Some(v) = args.get("show_logs").and_then(Value::as_bool) {
-                    self.settings.show_logs = v;
+                    updated.show_logs = v;
+                }
+                if let Err(err) = self.save_settings(updated) {
+                    return IpcResponse::err(err);
                 }
                 if let Some(tab) = args.get("tab").and_then(Value::as_str) {
                     self.pending
                         .ipc_ui_actions
                         .push(("view.tab".into(), tab.to_string()));
                 }
-                let _ = self.settings.save();
                 IpcResponse::ok(json!({
                     "split_view": self.settings.split_view,
                     "split_view_ratio": self.settings.split_view_ratio,
@@ -3365,14 +3397,9 @@ impl FrancaCore {
                 map.insert(field.to_string(), new_val.clone());
                 match serde_json::from_value::<FrancaSettings>(obj) {
                     Ok(updated) => {
-                        self.settings = updated;
-                        let _ = self.settings.save();
-                        self.patchbay.canvas_width = self.settings.canvas_width as f32;
-                        self.patchbay.canvas_height = self.settings.canvas_height as f32;
-                        self.patchbay.use_bezier = self.settings.canvas_use_bezier;
-                        self.patchbay.auto_hide_groups = self.settings.canvas_auto_hide_groups;
-                        self.patchbay.hide_unused_ports = self.settings.canvas_hide_unused_ports;
-                        self.pending.patchbay_dirty = true;
+                        if let Err(err) = self.save_settings(updated) {
+                            return IpcResponse::err(err);
+                        }
                         IpcResponse::ok(json!({ "field": field, "value": new_val }))
                     }
                     Err(e) => IpcResponse::err(format!("Invalid value for '{field}': {e}")),
@@ -3584,6 +3611,44 @@ mod tests {
             peak_out: PeakMeterState::new(2),
             clip_warning: ClipWarningState::new(),
             active_notes: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn editor_changes_are_dirty_except_during_load() {
+        let mut core = make_test_core();
+        core.engine_running = true;
+        core.slots.push(make_slot(0, "Gain", 0));
+        for action in [ENGINE_CALLBACK_PARAMETER_VALUE_CHANGED, ENGINE_CALLBACK_PROGRAM_CHANGED,
+                       ENGINE_CALLBACK_PARAMETER_MAPPED_RANGE_CHANGED, ENGINE_CALLBACK_OPTION_CHANGED] {
+            for loading in [true, false] {
+                core.project_dirty = false;
+                core.is_project_loading = loading;
+                core.handle_engine_event(EngineEvent {
+                    action, plugin_id: 0, value1: PARAMETER_VOLUME, value2: 0,
+                    value3: 0, valuef: 0.5, value_str: String::new(),
+                });
+                assert_eq!(core.project_dirty, !loading);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_move_rolls_back_or_reports_actual_position() {
+        for rollback_ok in [true, false] {
+            let mut rack = [0, 1, 2, 3];
+            let pos = FrancaCore::move_with_rollback(3, 0, |a, b| {
+                if b == 0 || (b > a && !rollback_ok) {
+                    return false;
+                }
+                rack.swap(a as usize, b as usize);
+                true
+            });
+            assert_eq!(pos, if rollback_ok { 3 } else { 1 });
+            assert_eq!(rack[pos as usize], 3);
+            if rollback_ok {
+                assert_eq!(rack, [0, 1, 2, 3]);
+            }
         }
     }
 

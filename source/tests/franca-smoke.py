@@ -52,6 +52,23 @@ class ProjectTests(TestCase):
         self.assertTrue(self.host.save_project(str(self.project)), self.host.get_last_error())
         self.assertTrue(self.host.remove_all_plugins(), self.host.get_last_error())
 
+    def test_failed_flush_preserves_project(self):
+        import resource
+        import signal
+
+        self.save_rack()
+        original = self.project.read_bytes()
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1, limits[1]))
+            saved = self.host.save_project(str(self.project))
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+            signal.signal(signal.SIGXFSZ, handler)
+        self.assertFalse(saved)
+        self.assertEqual(self.project.read_bytes(), original)
+
     def test_legacy_rack_round_trip(self):
         self.save_rack()
         project = ElementTree.parse(self.project)

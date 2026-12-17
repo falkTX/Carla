@@ -340,7 +340,7 @@ pub mod qobject {
         #[qinvokable]
         fn open_driver_control_panel(self: &FrancaController, driver: QString, device: QString);
         #[qinvokable]
-        fn save_settings_json(self: Pin<&mut FrancaController>, json: QString);
+        fn save_settings_json(self: Pin<&mut FrancaController>, json: QString) -> bool;
         #[qinvokable]
         fn default_paths_json(self: &FrancaController, cat: QString) -> QString;
         #[qinvokable]
@@ -1144,7 +1144,10 @@ impl qobject::FrancaController {
 
     pub fn remove_plugin(mut self: Pin<&mut Self>, plugin_id: i32) {
         if plugin_id >= 0 {
-            self.as_mut().rust_mut().core.remove_plugin(plugin_id as u32);
+            let core = &mut self.as_mut().rust_mut().core;
+            if let Err(err) = core.remove_plugin(plugin_id as u32) {
+                core.pending.alerts.push(("Remove Failed".into(), err));
+            }
         }
         self.sync_properties();
     }
@@ -1337,8 +1340,10 @@ impl qobject::FrancaController {
 
     pub fn set_ctrl_channel(mut self: Pin<&mut Self>, plugin_id: i32, channel: i32) {
         if plugin_id >= 0 {
-            if let Some(ref host) = self.as_mut().rust_mut().core.host {
+            let core = &mut self.as_mut().rust_mut().core;
+            if let Some(ref host) = core.host {
                 host.set_ctrl_channel(plugin_id as u32, channel as i8);
+                core.mark_dirty();
             }
         }
     }
@@ -1353,6 +1358,7 @@ impl qobject::FrancaController {
             let core = &mut self.as_mut().rust_mut().core;
             if let Some(ref host) = core.host {
                 host.set_option(plugin_id as u32, option_bit as u32, enabled);
+                core.mark_dirty();
             }
             if let Some(s) = core.slots.get_mut(plugin_id as usize) {
                 if enabled {
@@ -1383,8 +1389,10 @@ impl qobject::FrancaController {
         channel: i32,
     ) {
         if plugin_id >= 0 && param_id >= 0 {
-            if let Some(ref host) = self.as_mut().rust_mut().core.host {
+            let core = &mut self.as_mut().rust_mut().core;
+            if let Some(ref host) = core.host {
                 host.set_parameter_midi_channel(plugin_id as u32, param_id as u32, channel as u8);
+                core.mark_dirty();
             }
         }
     }
@@ -1403,6 +1411,7 @@ impl qobject::FrancaController {
                     param_id as u32,
                     cc as i16,
                 );
+                core.mark_dirty();
             }
             core.pending.plugin_edit_dirty_ids.push(plugin_id as u32);
         }
@@ -1417,13 +1426,15 @@ impl qobject::FrancaController {
         max_val: f32,
     ) {
         if plugin_id >= 0 && param_id >= 0 {
-            if let Some(ref host) = self.as_mut().rust_mut().core.host {
+            let core = &mut self.as_mut().rust_mut().core;
+            if let Some(ref host) = core.host {
                 host.set_parameter_mapped_range(
                     plugin_id as u32,
                     param_id as u32,
                     min_val,
                     max_val,
                 );
+                core.mark_dirty();
             }
         }
     }
@@ -1433,6 +1444,7 @@ impl qobject::FrancaController {
             let core = &mut self.as_mut().rust_mut().core;
             if let Some(ref host) = core.host {
                 host.set_program(plugin_id as u32, program_id as u32);
+                core.mark_dirty();
             }
             core.pending.plugin_edit_dirty_ids.push(plugin_id as u32);
         }
@@ -1444,6 +1456,7 @@ impl qobject::FrancaController {
             let core = &mut self.as_mut().rust_mut().core;
             if let Some(ref host) = core.host {
                 host.set_midi_program(plugin_id as u32, midi_program_id as u32);
+                core.mark_dirty();
             }
             core.pending.plugin_edit_dirty_ids.push(plugin_id as u32);
         }
@@ -1466,6 +1479,7 @@ impl qobject::FrancaController {
                         .alerts
                         .push(("Load State Failed".into(), host.get_last_error()));
                 } else {
+                    core.mark_dirty();
                     core.pending.plugin_edit_dirty_ids.push(plugin_id as u32);
                 }
             }
@@ -1628,7 +1642,7 @@ impl qobject::FrancaController {
         if !core.settings.favorite_plugins.remove(&k) {
             core.settings.favorite_plugins.insert(k);
         }
-        let _ = core.settings.save();
+        core.persist_preferences();
         core.pending.discovery_dirty = true;
         self.sync_properties();
     }
@@ -1881,7 +1895,7 @@ impl qobject::FrancaController {
         let core = &mut self.as_mut().rust_mut().core;
         core.patchbay.hide_unused_ports = hide;
         core.settings.canvas_hide_unused_ports = hide;
-        let _ = core.settings.save();
+        core.persist_preferences();
         core.pending.patchbay_dirty = true;
         self.sync_properties();
     }
@@ -1985,7 +1999,7 @@ impl qobject::FrancaController {
             let core = &mut self.as_mut().rust_mut().core;
             if !core.settings.disk_folders.contains(&s) {
                 core.settings.disk_folders.push(s);
-                let _ = core.settings.save();
+                core.persist_preferences();
                 core.pending.files_dirty = true;
             }
         }
@@ -1998,7 +2012,7 @@ impl qobject::FrancaController {
             let i = (idx - 1) as usize;
             if i < core.settings.disk_folders.len() {
                 core.settings.disk_folders.remove(i);
-                let _ = core.settings.save();
+                core.persist_preferences();
                 core.selected_folder_idx = 0;
                 core.current_dir = dirs_home();
                 core.pending.files_dirty = true;
@@ -2098,7 +2112,7 @@ impl qobject::FrancaController {
             "split_view" => core.settings.split_view = value,
             _ => {}
         }
-        let _ = core.settings.save();
+        core.persist_preferences();
         self.sync_properties();
     }
 
@@ -2107,7 +2121,7 @@ impl qobject::FrancaController {
         let core = &mut self.as_mut().rust_mut().core;
         if (core.settings.split_view_ratio - clamped).abs() > 0.005 {
             core.settings.split_view_ratio = clamped;
-            let _ = core.settings.save();
+            core.persist_preferences();
         }
         self.sync_properties();
     }
@@ -2117,7 +2131,7 @@ impl qobject::FrancaController {
         let core = &mut self.as_mut().rust_mut().core;
         if core.settings.split_minimap_dock != clamped {
             core.settings.split_minimap_dock = clamped;
-            let _ = core.settings.save();
+            core.persist_preferences();
         }
         self.sync_properties();
     }
@@ -2150,36 +2164,25 @@ impl qobject::FrancaController {
         }
     }
 
-    pub fn save_settings_json(mut self: Pin<&mut Self>, json: QString) {
-        let raw = json.to_string();
-        match serde_json::from_str::<FrancaSettings>(&raw) {
-            Ok(new_settings) => {
-                let core = &mut self.as_mut().rust_mut().core;
-                core.settings = new_settings;
-                let _ = core.settings.save();
-                core.patchbay.canvas_width = core.settings.canvas_width as f32;
-                core.patchbay.canvas_height = core.settings.canvas_height as f32;
-                core.patchbay.use_bezier = core.settings.canvas_use_bezier;
-                core.patchbay.auto_hide_groups = core.settings.canvas_auto_hide_groups;
-                core.patchbay.hide_unused_ports = core.settings.canvas_hide_unused_ports;
-                if let Some(ref host) = core.host {
-                    core.settings.apply_to_host(host, &core.bin_dir, &core.res_dir);
-                }
-                if core.engine_running {
-                    core.refresh_patchbay();
-                } else {
-                    core.pending.patchbay_dirty = true;
-                }
-                logging::log_ui("Settings updated");
-            }
-            Err(e) => {
-                self.as_mut().rust_mut().core.pending.alerts.push((
-                    "Settings Error".into(),
-                    format!("Invalid settings JSON: {e}"),
-                ));
-            }
+    pub fn save_settings_json(mut self: Pin<&mut Self>, json: QString) -> bool {
+        let core = &mut self.as_mut().rust_mut().core;
+        let result = serde_json::from_str::<FrancaSettings>(&json.to_string())
+            .map_err(|e| format!("Invalid settings JSON: {e}"))
+            .and_then(|settings| core.save_settings(settings));
+        if let Err(err) = result {
+            core.pending.alerts.push(("Settings Error".into(), err));
+            self.sync_properties();
+            return false;
         }
+        if let Some(ref host) = core.host {
+            core.settings.apply_to_host(host, &core.bin_dir, &core.res_dir);
+        }
+        if core.engine_running {
+            core.refresh_patchbay();
+        }
+        logging::log_ui("Settings updated");
         self.sync_properties();
+        true
     }
 
     pub fn default_paths_json(&self, cat: QString) -> QString {

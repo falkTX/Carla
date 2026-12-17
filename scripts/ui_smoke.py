@@ -70,7 +70,11 @@ class FrancaSmokeRunner:
             encoding="utf-8",
         )
 
+        self.scratch = self.tmpdir / "scratch"
+        self.scratch.mkdir()
         self.env = os.environ.copy()
+        self.env["TMPDIR"] = str(self.scratch)
+        self.env["XDG_CACHE_HOME"] = str(self.tmpdir / "cache")
         self.env["XDG_CONFIG_HOME"] = str(cfg_home)
         self.env["XDG_DATA_HOME"] = str(data_home)
         self.env["XDG_RUNTIME_DIR"] = str(run_dir)
@@ -181,6 +185,20 @@ class FrancaSmokeRunner:
             rack = self.msg("rack", "list")["plugins"]
             self.assert_eq("redo reapplies rename", rack[0]["name"], "Input Trim")
 
+            # Force snapshot creation to fail without changing system permissions.
+            self.scratch.rename(self.tmpdir / "saved-scratch")
+            self.scratch.touch()
+            try:
+                self.assert_eq("remove reports snapshot failure",
+                               self.msg("rack", "remove", "0", check=False), None)
+                self.assert_eq("failed removal preserves rack",
+                               [p["name"] for p in self.msg("rack", "list")["plugins"]],
+                               [p["name"] for p in rack])
+                self.assert_true("failed removal preserves undo", self.msg("status")["can_undo"])
+            finally:
+                self.scratch.unlink()
+                (self.tmpdir / "saved-scratch").rename(self.scratch)
+
             # 3. Clara-style Split View, ratio persistence, docked minimap, compact window
             self.msg("view", "split", "on")
             self.msg("view", "ratio", "0.62")
@@ -190,6 +208,17 @@ class FrancaSmokeRunner:
             self.assert_true("split_view_ratio persisted", abs(view["split_view_ratio"] - 0.62) < 0.01, str(view))
             self.assert_eq("split_minimap_dock=top", view["split_minimap_dock"], 1)
             self.msg("view", "minimap", "bottom")
+
+            settings = self.tmpdir / "config/franca/settings.json"
+            settings.rename(settings.with_suffix(".bak"))
+            settings.mkdir()
+            try:
+                self.assert_eq("failed settings save returns an error",
+                               self.msg("settings", "set", "split_view", "false", check=False), None)
+                self.assert_true("failed settings save preserves current value", self.msg("view", "get")["split_view"])
+            finally:
+                settings.rmdir()
+                settings.with_suffix(".bak").rename(settings)
 
             win_geo = self.msg("window", "900", "640")
             self.assert_true("window resized for compact rack check", win_geo["width"] > 0, str(win_geo))

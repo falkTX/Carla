@@ -73,6 +73,8 @@ bool FileOutputStream::flushBuffer()
     if (bytesInBuffer > 0)
     {
         ok = (writeInternal (buffer, bytesInBuffer) == (ssize_t) bytesInBuffer);
+        if (! ok && status.wasOk())
+            status = Result::fail ("Incomplete file write");
         bytesInBuffer = 0;
     }
 

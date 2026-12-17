@@ -65,7 +65,10 @@ pub fn franca_autosave_root() -> PathBuf {
 }
 
 pub fn session_manifest_path() -> PathBuf {
-    franca_autosave_root().join("session.json")
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("session-{}-{}.json", std::process::id(), Local::now().timestamp_micros())
+    });
+    franca_autosave_root().join(NAME.as_str())
 }
 
 /// Returns true if `path` already lives inside a `.autosaves` directory (prevents recursive nesting).
@@ -97,8 +100,8 @@ pub fn autosave_dir_for(project_path: Option<&Path>) -> PathBuf {
 
 /// Generates a timestamped autosave `.carxp` path inside `dir`.
 pub fn next_autosave_path(dir: &Path) -> PathBuf {
-    let stamp = Local::now().format("%Y%m%d-%H%M%S");
-    dir.join(format!("autosave-{stamp}.carxp"))
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%f");
+    dir.join(format!("autosave-{stamp}-{}.carxp", std::process::id()))
 }
 
 /// Keeps only the `keep` newest `autosave-*.carxp` files in `dir`, deleting older ones.
@@ -129,7 +132,12 @@ pub fn prune_old_autosaves(dir: &Path, keep: usize) {
     }
     // Sort newest first, tie-breaking by filename descending (timestamp order)
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let protected: Vec<_> = pending_recoveries(&franca_autosave_root())
+        .map(|rec| PathBuf::from(rec.autosave_path)).collect();
     for (_, old_path) in entries.into_iter().skip(keep) {
+        if protected.contains(&old_path) {
+            continue;
+        }
         let _ = fs::remove_file(old_path);
     }
 }
@@ -148,6 +156,8 @@ pub struct SessionManifest {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RecoveryInfo {
+    #[serde(skip)]
+    pub manifest_path: PathBuf,
     pub project_path: String,
     pub project_display: String,
     pub can_overwrite: bool,
@@ -201,17 +211,36 @@ pub fn mark_session_clean() {
 }
 
 pub fn mark_session_clean_at(manifest_path: &Path) {
-    if let Some(mut m) = SessionManifest::load_from(manifest_path) {
-        if !m.clean_exit {
-            m.clean_exit = true;
-            let _ = m.save_to(manifest_path);
+    if let Err(err) = fs::remove_file(manifest_path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            crate::logging::log_warn(&format!("Could not clear recovery record: {err}"));
         }
     }
 }
 
 /// Checks whether an unclean previous session left a recoverable autosave.
 pub fn check_pending_recovery() -> Option<RecoveryInfo> {
-    check_pending_recovery_at(&session_manifest_path())
+    pending_recoveries(&franca_autosave_root())
+        .filter(|rec| {
+            let name = rec.manifest_path.file_stem().unwrap_or_default().to_string_lossy();
+            let pid = name.strip_prefix("session-").and_then(|s| s.split('-').next())
+                .and_then(|s| s.parse::<u32>().ok());
+            pid.is_none_or(|pid| !Path::new("/proc").join(pid.to_string()).exists())
+        })
+        .max_by_key(|rec| rec.saved_at_display.clone())
+}
+
+fn pending_recoveries(root: &Path) -> impl Iterator<Item = RecoveryInfo> {
+    fs::read_dir(root).into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        let name = path.file_name()?.to_str()?;
+        // Also read the single manifest written by older versions.
+        if name == "session.json" || (name.starts_with("session-") && name.ends_with(".json")) {
+            check_pending_recovery_at(&path)
+        } else {
+            None
+        }
+    })
 }
 
 pub fn check_pending_recovery_at(manifest_path: &Path) -> Option<RecoveryInfo> {
@@ -234,6 +263,7 @@ pub fn check_pending_recovery_at(manifest_path: &Path) -> Option<RecoveryInfo> {
             .to_string()
     };
     Some(RecoveryInfo {
+        manifest_path: manifest_path.to_owned(),
         project_path,
         project_display,
         can_overwrite: manifest.can_overwrite,
@@ -309,6 +339,22 @@ mod tests {
                 "notes.txt",
             ]
         );
+    }
+
+    #[test]
+    fn cleaning_one_session_preserves_other_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("session.json");
+        let second = dir.path().join("session-123-test.json");
+        let backup = dir.path().join("backup.carxp");
+        fs::write(&backup, "project").unwrap();
+        for path in [&first, &second] {
+            record_autosave_manifest_at(path, None, &backup, true).unwrap();
+        }
+        assert_eq!(pending_recoveries(dir.path()).count(), 2);
+        mark_session_clean_at(&second);
+        assert_eq!(pending_recoveries(dir.path()).next().unwrap().manifest_path, first);
+        assert_eq!(pending_recoveries(dir.path()).count(), 1);
     }
 
     #[test]

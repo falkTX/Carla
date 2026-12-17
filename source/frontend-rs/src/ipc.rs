@@ -8,16 +8,17 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+const MAX_CLIENTS: usize = 16;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
@@ -28,6 +29,7 @@ pub struct IpcRequest {
     pub cmd: String,
     #[serde(default)]
     pub args: Value,
+    pub deadline_ms: Option<u64>,
 }
 
 fn default_proto_version() -> u32 {
@@ -64,6 +66,14 @@ impl IpcResponse {
 pub struct PendingIpcCommand {
     pub request: IpcRequest,
     pub reply_tx: mpsc::Sender<IpcResponse>,
+    deadline: Instant,
+    claimed: Arc<AtomicBool>,
+}
+
+impl PendingIpcCommand {
+    pub fn try_start(&self) -> bool {
+        Instant::now() < self.deadline && !self.claimed.swap(true, Ordering::AcqRel)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -303,17 +313,26 @@ fn ipc_accept_loop(
     stop_flag: Arc<AtomicBool>,
     inbox: Arc<Mutex<Vec<PendingIpcCommand>>>,
 ) {
+    let workers = Arc::new(());
     while !stop_flag.load(Ordering::SeqCst) {
+        if Arc::strong_count(&workers) > MAX_CLIENTS {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
         match listener.accept() {
             Ok((stream, _addr)) => {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                 let inbox_ref = Arc::clone(&inbox);
+                let worker = workers.clone();
                 // Handle each client on a short-lived worker so slow commands never block new accepts
                 let _ = thread::Builder::new()
                     .name("franca-ipc-conn".into())
-                    .spawn(move || handle_client(stream, inbox_ref));
+                    .spawn(move || {
+                        let _worker = worker;
+                        handle_client(stream, inbox_ref);
+                    });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(15));
@@ -333,10 +352,7 @@ fn handle_client(
     mut stream: std::os::unix::net::UnixStream,
     inbox: Arc<Mutex<Vec<PendingIpcCommand>>>,
 ) {
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
+    let mut reader = BufReader::new((&stream).take(MAX_REQUEST_BYTES as u64 + 1));
     let mut line = String::new();
     let n = match reader.read_line(&mut line) {
         Ok(n) => n,
@@ -372,9 +388,17 @@ fn handle_client(
         return;
     }
 
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let timeout = req.deadline_ms.map(|ms| Duration::from_millis(ms).saturating_sub(now))
+        .unwrap_or(Duration::from_secs(30)).min(Duration::from_secs(30));
+    let deadline = Instant::now() + timeout;
+    let claimed = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     if let Ok(mut guard) = inbox.lock() {
+        guard.retain(|cmd| !cmd.claimed.load(Ordering::Acquire));
         guard.push(PendingIpcCommand {
+            deadline,
+            claimed: claimed.clone(),
             request: req,
             reply_tx: tx,
         });
@@ -383,9 +407,12 @@ fn handle_client(
         return;
     }
 
-    let resp = match rx.recv_timeout(Duration::from_secs(30)) {
+    let resp = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(r) => r,
-        Err(_) => IpcResponse::err("Timed out waiting for GUI thread to handle IPC request"),
+        Err(_) if claimed.swap(true, Ordering::AcqRel) => {
+            IpcResponse::err("Command already started. Check its result before retrying.")
+        }
+        Err(_) => IpcResponse::err("Command expired before execution"),
     };
     let _ = write_response(&mut stream, &resp);
 }
@@ -442,6 +469,12 @@ mod tests {
         assert!(!bad.ok);
         assert!(bad.error.unwrap().contains("Malformed JSON"));
 
+        let large = send_json(&sock, &"x".repeat(MAX_REQUEST_BYTES + 1));
+        assert!(large.error.unwrap().contains("maximum size"));
+        let expired = send_json(&sock, r#"{"cmd":"history.undo","deadline_ms":0}"#);
+        assert!(expired.error.unwrap().contains("expired"));
+        assert!(!srv.drain_pending().pop().unwrap().try_start());
+
         // 3. Dispatched command goes through inbox and receives GUI reply
         let sock_c = sock.clone();
         let client_t = thread::spawn(move || {
@@ -451,6 +484,8 @@ mod tests {
         for _ in 0..100 {
             for pending in srv.drain_pending() {
                 assert_eq!(pending.request.cmd, "status");
+                assert!(pending.try_start());
+                assert!(!pending.try_start());
                 let _ = pending
                     .reply_tx
                     .send(IpcResponse::ok(json!({ "engine_running": true })));

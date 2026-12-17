@@ -63,7 +63,7 @@ impl PluginDatabase {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(mut db) = serde_json::from_str::<PluginDatabase>(&raw) {
                 if db.migrate_cached_entries() {
-                    let _ = db.save();
+                    db.save();
                 }
                 return db;
             }
@@ -71,13 +71,13 @@ impl PluginDatabase {
         Self::default()
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let path = Self::cache_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fn save(&self) {
+        let result = serde_json::to_vec(self)
+            .map_err(|e| e.to_string())
+            .and_then(|json| crate::session::write_file_atomic(&Self::cache_path(), &json));
+        if let Err(err) = result {
+            crate::logging::log_warn(&format!("Could not save plugin cache: {err}"));
         }
-        let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| e.to_string())
     }
 
     pub fn ensure_cached_builtins(&mut self, utils: &CarlaUtils, settings: &FrancaSettings) {
@@ -613,7 +613,7 @@ impl DiscoveryRunner {
 
     pub fn apply_to_database(&self, db: &mut PluginDatabase) {
         self.apply_to_database_in_memory(db);
-        let _ = db.save();
+        db.save();
     }
 
     fn apply_partial_cache_in_memory(&self, db: &mut PluginDatabase) -> usize {
@@ -640,7 +640,7 @@ impl DiscoveryRunner {
     pub fn apply_partial_cache_to_database(&self, db: &mut PluginDatabase) -> usize {
         let added = self.apply_partial_cache_in_memory(db);
         if added > 0 {
-            let _ = db.save();
+            db.save();
         }
         added
     }
