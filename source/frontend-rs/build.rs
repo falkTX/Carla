@@ -10,6 +10,7 @@ fn main() {
 
     let qml_files = [
         "qml/Main.qml",
+        "qml/AudioSlider.qml",
         "qml/RackView.qml",
         "qml/PatchbayView.qml",
         "qml/Minimap.qml",
@@ -19,8 +20,10 @@ fn main() {
         "qml/PluginEditWindow.qml",
         "qml/AddPluginDialog.qml",
         "qml/SettingsDialog.qml",
+        "qml/ShortcutDialog.qml",
         "qml/RuntimeDriverDialog.qml",
         "qml/SidePanel.qml",
+        "qml/TransportBar.qml",
         "qml/LogsTab.qml",
         "qml/Dialogs.qml",
     ];

@@ -57,7 +57,12 @@ Controls.ApplicationWindow {
     minimumWidth: 540
     minimumHeight: 400
 
+    property double token: 0
+    Shortcut { sequences: [StandardKey.Close]; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+F"; enabled: win.active; onActivated: { editTabs.currentIndex = 0; filterField.forceActiveFocus(); filterField.selectAll(); } }
     function openForPlugin(pid) {
+        token = controller.plugin_token(pid);
+        ccDialog.close();
         var changed = (pluginId !== pid);
         pluginId = pid;
         if (changed) {
@@ -80,6 +85,10 @@ Controls.ApplicationWindow {
     }
 
     function refreshData() {
+        if (token) {
+            pluginId = controller.resolve_plugin(token);
+            if (pluginId < 0) { ccDialog.close(); close(); return; }
+        }
         if (pluginId < 0) return;
         try {
             var parsed = JSON.parse(controller.get_plugin_edit_json(pluginId));
@@ -248,10 +257,11 @@ Controls.ApplicationWindow {
     }
 
     header: Controls.ToolBar {
-        RowLayout {
-            anchors.fill: parent
-            spacing: 2
+        ColumnLayout {
+            width: parent.width
+            spacing: 0
             Controls.TabBar {
+                Layout.fillWidth: true
                 id: editTabs
                 Controls.TabButton { text: qsTr("Parameters") }
                 Controls.TabButton { text: qsTr("Info && Options") }
@@ -261,7 +271,9 @@ Controls.ApplicationWindow {
                 }
                 Controls.TabButton { text: qsTr("Keyboard") }
             }
-            Item { Layout.fillWidth: true }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
             Controls.ToolButton {
                 text: qsTr("Reset")
                 icon.name: "edit-undo"
@@ -294,6 +306,7 @@ Controls.ApplicationWindow {
                 Controls.ToolTip.text: qsTr("Save plugin state…")
                 onClicked: win.controller.save_plugin_state(win.pluginId)
             }
+            }
         }
     }
 
@@ -323,8 +336,10 @@ Controls.ApplicationWindow {
                 visible: !!win.editData.can_drywet
                 spacing: 4
                 Controls.Label { text: qsTr("Dry/Wet:") }
-                Controls.Slider {
+                AudioSlider {
                     id: dryWetSlider
+                    defaultValue: 1
+                    Accessible.name: "dryWet"
                     implicitWidth: 100
                     from: 0.0; to: 1.0
                     onMoved: win.controller.set_internal_param(win.pluginId, -3, value)
@@ -347,8 +362,10 @@ Controls.ApplicationWindow {
                 visible: !!win.editData.can_volume
                 spacing: 4
                 Controls.Label { text: qsTr("Volume:") }
-                Controls.Slider {
+                AudioSlider {
                     id: volumeSlider
+                    defaultValue: 1
+                    Accessible.name: "volume"
                     implicitWidth: 100
                     from: 0.0; to: 1.27
                     onMoved: win.controller.set_internal_param(win.pluginId, -4, value)
@@ -371,8 +388,10 @@ Controls.ApplicationWindow {
                 visible: !!win.editData.can_balance
                 spacing: 4
                 Controls.Label { text: qsTr("Bal L:") }
-                Controls.Slider {
+                AudioSlider {
                     id: balLeftSlider
+                    defaultValue: -1
+                    Accessible.name: "balLeft"
                     implicitWidth: 80
                     from: -1.0; to: 1.0
                     onMoved: win.controller.set_internal_param(win.pluginId, -5, value)
@@ -385,8 +404,10 @@ Controls.ApplicationWindow {
                     }
                 }
                 Controls.Label { text: qsTr("R:") }
-                Controls.Slider {
+                AudioSlider {
                     id: balRightSlider
+                    defaultValue: 1
+                    Accessible.name: "balRight"
                     implicitWidth: 80
                     from: -1.0; to: 1.0
                     onMoved: win.controller.set_internal_param(win.pluginId, -6, value)
@@ -404,8 +425,10 @@ Controls.ApplicationWindow {
                 visible: !win.editData.can_balance && !!win.editData.can_panning
                 spacing: 4
                 Controls.Label { text: qsTr("Pan:") }
-                Controls.Slider {
+                AudioSlider {
                     id: panSlider
+                    defaultValue: 0
+                    Accessible.name: "pan"
                     implicitWidth: 100
                     from: -1.0; to: 1.0
                     onMoved: win.controller.set_internal_param(win.pluginId, -7, value)
@@ -432,16 +455,13 @@ Controls.ApplicationWindow {
                 spacing: 6
                 RowLayout {
                     Layout.fillWidth: true
-                    Controls.TextField {
+                    Kirigami.SearchField {
+                        focusSequences: []
+                        id: filterField
                         Layout.fillWidth: true
                         placeholderText: qsTr("Filter parameters…")
                         text: win.paramFilter
                         onTextChanged: win.paramFilter = text
-                    }
-                    Controls.ToolButton {
-                        icon.name: "edit-clear"
-                        visible: win.paramFilter.length > 0
-                        onClicked: win.paramFilter = ""
                     }
                 }
 
@@ -557,8 +577,11 @@ Controls.ApplicationWindow {
                             }
 
                             // Continuous / Integer slider
-                            Controls.Slider {
+                            AudioSlider {
                                 id: paramSlider
+                                defaultValue: pRow.def
+                                Keys.onReturnPressed: numberEdit.begin()
+                                Accessible.name: pRow.name
                                 visible: !pRow.is_boolean && (pRow.is_read_only || !pRow.has_scale_points)
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 120
@@ -589,12 +612,36 @@ Controls.ApplicationWindow {
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 text: {
                                     if (pRow.custom_text.length > 0) return pRow.custom_text;
+                                    if (pRow.is_boolean) return pRow.value > 0.5 ? qsTr("On") : qsTr("Off");
                                     var v = (paramSlider.visible && paramSlider.pressed) ? paramSlider.value : pRow.value;
                                     return pRow.is_integer ? Math.round(v).toString() : v.toFixed(3);
                                 }
                                 Controls.ToolTip.visible: valLabel.truncated && valHover.containsMouse
                                 Controls.ToolTip.text: valLabel.text
-                                MouseArea { id: valHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                MouseArea {
+                                    id: valHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: paramSlider.visible && paramSlider.enabled
+                                    cursorShape: Qt.IBeamCursor
+                                    onClicked: numberEdit.begin()
+                                }
+                                Controls.TextField {
+                                    id: numberEdit
+                                    anchors.fill: parent
+                                    visible: false
+                                    Accessible.name: pRow.name
+                                    validator: DoubleValidator { bottom: pRow.min; top: pRow.max; locale: "C"; decimals: pRow.is_integer ? 0 : 10 }
+                                    function begin() {
+                                        text = String(pRow.value);
+                                        visible = true;
+                                        forceActiveFocus();
+                                        selectAll();
+                                    }
+                                    onAccepted: { paramSlider.apply(Number(text)); visible = false; }
+                                    onActiveFocusChanged: if (!activeFocus) visible = false
+                                    Keys.onEscapePressed: { visible = false; paramSlider.forceActiveFocus(); }
+                                }
                             }
 
                             // Reset default
@@ -603,6 +650,7 @@ Controls.ApplicationWindow {
                                 enabled: !pRow.is_read_only
                                 opacity: enabled ? 1.0 : 0.0
                                 icon.name: "edit-undo"
+                                Accessible.name: qsTr("Reset %1").arg(pRow.name)
                                 Controls.ToolTip.visible: enabled && hovered
                                 Controls.ToolTip.text: qsTr("Reset to default")
                                 onClicked: win.controller.set_param_value(win.pluginId, pRow.paramIndex, pRow.def)

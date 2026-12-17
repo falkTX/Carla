@@ -10,7 +10,7 @@ Item {
     required property var controller
 
     function openRename(pluginId, currentName) {
-        renameDialog.pluginId = pluginId;
+        renameDialog.token = controller.plugin_token(pluginId);
         renameField.text = currentName;
         renameDialog.open();
         renameField.forceActiveFocus();
@@ -64,7 +64,7 @@ Item {
     // 1. Rename Plugin Dialog
     Controls.Dialog {
         id: renameDialog
-        property int pluginId: -1
+        property double token: 0
         title: qsTr("Rename Plugin")
         modal: true
         anchors.centerIn: Controls.Overlay.overlay
@@ -81,6 +81,7 @@ Item {
             }
         }
         onAccepted: {
+            const pluginId = root.controller.resolve_plugin(token);
             var nm = renameField.text.trim();
             if (nm.length > 0 && pluginId >= 0) {
                 root.controller.rename_plugin(pluginId, nm);

@@ -8,6 +8,7 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: root
     required property var controller
+    signal dismiss()
     property bool autoScroll: true
 
     spacing: 4
@@ -41,6 +42,7 @@ ColumnLayout {
                 onToggled: root.autoScroll = checked
             }
             Item { Layout.fillWidth: true }
+            Controls.ToolButton { icon.name: "window-close"; Accessible.name: qsTr("Close Logs"); onClicked: root.dismiss() }
         }
     }
 

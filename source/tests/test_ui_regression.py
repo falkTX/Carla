@@ -222,7 +222,7 @@ class QmlRuntimeRegressionTests(unittest.TestCase):
             env = os.environ.copy()
             env["QT_QPA_PLATFORM"] = "offscreen"
             env["QT_FORCE_STDERR_LOGGING"] = "1"
-            env.setdefault("QT_QUICK_CONTROLS_STYLE", "Fusion")
+            env.setdefault("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop")
             proc = subprocess.run(
                 [self.qml_bin, str(script)],
                 env=env,
@@ -311,6 +311,8 @@ Item {{
         property real dryWetVal: 1.0
         property int setCalls: 0
 
+        function plugin_token(pid) {{ return pid + 1; }}
+        function resolve_plugin(token) {{ return token - 1; }}
         function get_plugin_edit_json(pid) {{
             var latText = latencyVal < 0.5 ? "20 ms (Low)" : (latencyVal < 1.5 ? "40 ms (Balanced)" : "80 ms (Quality)");
             var modText = modelVal < 0.5 ? "dpdfnet_baseline_bt_fp32" : "dpdfnet_lite_fp16";
@@ -465,7 +467,7 @@ Item {{
         property bool engine_running: true
         property string categories_json: "[]"
         property string favKey: ""
-        function query_plugins_json(search, favs, cat, fmask, tmask, scol, sasc) {{
+        function query_plugins_json(favs, cat, fmask, tmask, scol, sasc) {{
             var items = [];
             for (var i = 0; i < 40; i++) {{
                 items.push({{
@@ -478,7 +480,7 @@ Item {{
             return JSON.stringify({{ items: items, total: 40, scanning: false, progress: 1.0, status: "" }});
         }}
         function toggle_favorite(k) {{ favKey = k; }}
-        function add_plugin_by_key_at(k, rep, bm, hp, sx, sy) {{}}
+        function add_plugin_by_key_at(k, rep, bm, hp, sx, sy) {{ console.log("FAIL: search added a plugin"); }}
         function start_discovery(mask, checkInv) {{}}
         function skip_discovery() {{}}
         function cancel_discovery() {{}}
@@ -499,14 +501,21 @@ Item {{
 
     Timer {{
         interval: 80; running: true; repeat: false
-        onTriggered: {{ dlg.openForAdd(); step2.start(); }}
+        onTriggered: {{
+            dlg.openForAdd();
+            findChild(dlg.contentItem, it => it.placeholderText !== undefined).text = "plugin";
+            step2.start();
+        }}
     }}
     Timer {{
-        id: step2; interval: 100; repeat: false
+        id: step2; interval: 600; repeat: false
         onTriggered: {{
+            if (!dlg.visible || dlg.results.length !== 40) console.log("FAIL: search closed browser");
+            const heading = findChild(dlg.contentItem, it => it.sortKey === 0);
+            if (!heading || !heading.text.includes("Name") || heading.height < 24) console.log("FAIL: missing name heading");
             // 1. Scroll preservation (692466fa9)
-            var lv = findChild(dlg.contentItem, function(it) {{ return it.toString().indexOf("ListView") >= 0; }});
-            if (!lv) {{ console.log("FAIL: no plugin ListView"); Qt.quit(); return; }}
+            var lv = findChild(dlg.contentItem, function(it) {{ return it.toString().indexOf("TableView") >= 0; }});
+            if (!lv) {{ console.log("FAIL: no plugin TableView"); Qt.quit(); return; }}
             lv.contentY = 180;
             mockCtrl.discovery_revision++;
             if (Math.abs(lv.contentY - 180) > 2) {{
@@ -560,6 +569,8 @@ Controls.ApplicationWindow {
     QtObject {
         id: ctrl
         property bool engine_running: true
+        property bool show_routing_mode_toggle: false
+        property string driver_name: "Dummy"
         property bool export_lv2_enabled: false
         property int split_minimap_dock: 0
         property int plugin_edit_revision: 0
@@ -626,6 +637,8 @@ Controls.ApplicationWindow {{
         property bool show_meters: true
         property bool split_view: true
         property int split_minimap_dock: 0
+        property bool show_routing_mode_toggle: false
+        property string driver_name: "Dummy"
         property bool export_lv2_enabled: false
         property string categories_json: "[]"
         property string rack_json: JSON.stringify([{{

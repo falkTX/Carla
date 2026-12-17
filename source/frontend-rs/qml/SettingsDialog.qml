@@ -32,7 +32,19 @@ Controls.ApplicationWindow {
     ]
 
     title: qsTr("Configure Franca")
-    width: 780
+    modality: Qt.WindowModal
+    property string baseline: ""
+    readonly property bool dirty: JSON.stringify(draft) !== baseline
+    readonly property bool jack: draft.audio_driver === "JACK"
+    readonly property bool validMode: (jack || (draft.process_mode >= 2 && draft.transport_mode !== 2))
+        && (draft.audio_driver !== "Dummy" || draft.process_mode === 2)
+    function apply() {
+        if (!validMode || !controller.save_settings_json(JSON.stringify(draft))) return false;
+        baseline = JSON.stringify(draft);
+        return true;
+    }
+    Shortcut { sequences: [StandardKey.Close, StandardKey.Cancel]; onActivated: win.close() }
+    width: 820
     height: 540
     minimumWidth: 640
     minimumHeight: 440
@@ -46,7 +58,8 @@ Controls.ApplicationWindow {
             oscUdpUrl = p.osc_udp_url || "";
             refreshDriverDevices();
         } catch (e) {}
-        sectionIdx = 0;
+        baseline = JSON.stringify(draft);
+        if (!draft.experimental && sectionIdx > 4) sectionIdx = 0;
         show();
         raise();
         requestActivate();
@@ -97,9 +110,12 @@ Controls.ApplicationWindow {
                 padding: 4
                 ListView {
                     anchors.fill: parent
+                    currentIndex: win.sectionIdx
+                    Keys.onUpPressed: win.sectionIdx = Math.max(0, win.sectionIdx - 1)
+                    Keys.onDownPressed: win.sectionIdx = Math.min(count - 1, win.sectionIdx + 1)
                     model: {
-                        var base = [qsTr("Main"), qsTr("Engine"), qsTr("Canvas"), qsTr("Paths"), qsTr("OSC")];
-                        if (win.draft.experimental) base.push(qsTr("Wine"), qsTr("Experimental"));
+                        var base = [qsTr("General"), qsTr("Audio"), qsTr("Patchbay"), qsTr("Plugin Locations"), qsTr("Remote Control")];
+                        if (win.draft.experimental) base.push(qsTr("Windows Plugins"), qsTr("Advanced"));
                         return base;
                     }
                     delegate: Controls.ItemDelegate {
@@ -126,7 +142,7 @@ Controls.ApplicationWindow {
                     // 0: Main
                     ColumnLayout {
                         spacing: 8
-                        Kirigami.Heading { text: qsTr("Main Settings"); level: 3 }
+                        Kirigami.Heading { text: qsTr("General"); level: 3 }
                         RowLayout {
                             Layout.fillWidth: true
                             Controls.Label { text: qsTr("Project Folder:") }
@@ -157,7 +173,7 @@ Controls.ApplicationWindow {
                             onToggled: win.mutateDraft(function(d) { d.confirm_exit = checked; })
                         }
                         Controls.CheckBox {
-                            text: qsTr("Enable rotating session autosaves (.autosaves/)")
+                            text: qsTr("Automatically back up unsaved changes")
                             checked: win.draft.autosave_enabled !== false
                             onToggled: win.mutateDraft(function(d) { d.autosave_enabled = checked; })
                         }
@@ -178,12 +194,7 @@ Controls.ApplicationWindow {
                             }
                         }
                         Controls.CheckBox {
-                            text: qsTr("Show Logs tab")
-                            checked: !!win.draft.show_logs
-                            onToggled: win.mutateDraft(function(d) { d.show_logs = checked; })
-                        }
-                        Controls.CheckBox {
-                            text: qsTr("Enable experimental features (Wine, JACK Apps, Bridges, LV2 Export)")
+                            text: qsTr("Show advanced and Windows plugin settings")
                             checked: !!win.draft.experimental
                             onToggled: win.mutateDraft(function(d) { d.experimental = checked; })
                         }
@@ -193,15 +204,29 @@ Controls.ApplicationWindow {
                     ColumnLayout {
                         spacing: 8
                         Kirigami.Heading { text: qsTr("Audio Engine"); level: 3 }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("Restart the audio engine to use a new driver, device or process mode.")
+                        }
 
                         RowLayout {
                             Controls.Label { text: qsTr("Audio Driver:") }
                             Controls.ComboBox {
                                 model: win.drivers
-                                currentIndex: Math.max(0, win.drivers.indexOf(win.draft.audio_driver || ""))
+                                currentIndex: win.drivers.indexOf(win.draft.audio_driver)
+                                displayText: currentIndex >= 0 ? currentText : win.draft.audio_driver === win.controller.driver_name
+                                    ? win.draft.audio_driver : qsTr("%1 (unavailable)").arg(win.draft.audio_driver || "")
+                                implicitContentWidthPolicy: Controls.ComboBox.WidestText
                                 onActivated: function(idx) {
                                     var drv = win.drivers[idx];
-                                    win.mutateDraft(function(d) { d.audio_driver = drv; });
+                                    win.mutateDraft(function(d) {
+                                        d.audio_driver = drv;
+                                        if (drv !== "JACK") {
+                                            if (d.process_mode < 2 || drv === "Dummy") d.process_mode = 2;
+                                            if (d.transport_mode === 2) d.transport_mode = 1;
+                                        }
+                                    });
                                     win.refreshDriverDevices();
                                 }
                             }
@@ -236,10 +261,10 @@ Controls.ApplicationWindow {
                                         }
                                     }
                                 }
-                                RowLayout {
-                                    spacing: 10
-                                    Controls.Label { text: qsTr("Buffer Size:") }
+                                Kirigami.FormLayout {
+                                    Layout.fillWidth: true
                                     Controls.ComboBox {
+                                        Kirigami.FormData.label: qsTr("Buffer Size:")
                                         model: win.drvInfo.buffer_sizes || [512]
                                         currentIndex: Math.max(0, (win.drvInfo.buffer_sizes || []).indexOf(win.currentDriverCfg().buffer_size))
                                         onActivated: function(i) {
@@ -252,8 +277,8 @@ Controls.ApplicationWindow {
                                             });
                                         }
                                     }
-                                    Controls.Label { text: qsTr("Sample Rate:") }
                                     Controls.ComboBox {
+                                        Kirigami.FormData.label: qsTr("Sample Rate:")
                                         model: (win.drvInfo.sample_rates || [44100]).map(function(r) { return r + " Hz"; })
                                         currentIndex: Math.max(0, (win.drvInfo.sample_rates || []).indexOf(win.currentDriverCfg().sample_rate))
                                         onActivated: function(i) {
@@ -290,6 +315,13 @@ Controls.ApplicationWindow {
                             Controls.Label { text: qsTr("Process Mode:") }
                             Controls.ComboBox {
                                 model: ["Single Client", "Multiple Clients", "Continuous Rack", "Patchbay"]
+                                delegate: Controls.ItemDelegate {
+                                    required property int index
+                                    required property string modelData
+                                    width: ListView.view.width
+                                    text: modelData
+                                    enabled: win.jack || index === 2 || (index === 3 && win.draft.audio_driver !== "Dummy")
+                                }
                                 currentIndex: Math.max(0, Math.min(3, win.draft.process_mode !== undefined ? win.draft.process_mode : 2))
                                 onActivated: function(i) { win.mutateDraft(function(d) { d.process_mode = i; }); }
                             }
@@ -298,7 +330,7 @@ Controls.ApplicationWindow {
                         RowLayout {
                             Controls.Label { text: qsTr("Transport Mode:") }
                             Controls.ComboBox {
-                                model: ["Disabled", "Internal", "JACK"]
+                                model: win.jack ? ["Disabled", "Internal", "JACK"] : ["Disabled", "Internal"]
                                 currentIndex: Math.max(0, Math.min(2, win.draft.transport_mode !== undefined ? win.draft.transport_mode : 1))
                                 onActivated: function(i) { win.mutateDraft(function(d) { d.transport_mode = i; }); }
                             }
@@ -459,7 +491,7 @@ Controls.ApplicationWindow {
                                 }
                             }
                             Controls.Button {
-                                text: qsTr("Reset Defaults")
+                                text: qsTr("Reset These Paths")
                                 onClicked: {
                                     var cat = win.pathCategories[win.pathCatIdx];
                                     var defs = JSON.parse(win.controller.default_paths_json(cat.defKey));
@@ -624,24 +656,32 @@ Controls.ApplicationWindow {
             }
         }
 
+        Controls.Label {
+            visible: !win.validMode
+            text: qsTr("Select a compatible process and transport mode in Audio.")
+            color: Kirigami.Theme.negativeTextColor
+        }
         Kirigami.Separator { Layout.fillWidth: true }
 
         RowLayout {
             Layout.fillWidth: true
             Controls.Button {
-                text: qsTr("Restore Defaults")
+                text: qsTr("Restore All Defaults")
                 onClicked: {
                     win.draft = JSON.parse(win.controller.restore_default_settings_json());
+                    win.sectionIdx = 0;
                     win.refreshDriverDevices();
                 }
             }
             Item { Layout.fillWidth: true }
+            Controls.Button { text: qsTr("Apply"); enabled: win.dirty && win.validMode; onClicked: win.apply() }
             Controls.Button { text: qsTr("Cancel"); onClicked: win.close() }
             Controls.Button {
                 text: qsTr("OK")
+                enabled: win.validMode
                 highlighted: true
                 onClicked: {
-                    if (win.controller.save_settings_json(JSON.stringify(win.draft)))
+                    if (!win.dirty || win.apply())
                         win.close();
                 }
             }

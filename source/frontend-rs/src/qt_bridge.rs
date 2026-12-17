@@ -15,7 +15,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, window_title)]
-        #[qproperty(QString, project_name)]
+        #[qproperty(QString, project_path)]
         #[qproperty(bool, project_dirty)]
         #[qproperty(QString, autosave_status)]
         #[qproperty(QString, pending_recovery_json)]
@@ -158,6 +158,10 @@ pub mod qobject {
         #[qinvokable]
         fn export_plugin_lv2(self: Pin<&mut FrancaController>, plugin_id: i32);
         #[qinvokable]
+        fn plugin_token(self: &FrancaController, id: i32) -> u32;
+        #[qinvokable]
+        fn resolve_plugin(self: &FrancaController, token: u32) -> i32;
+        #[qinvokable]
         fn find_plugin_in_patchbay(self: Pin<&mut FrancaController>, plugin_id: i32);
         #[qinvokable]
         fn sync_rack_to_patchbay(self: Pin<&mut FrancaController>, plugin_id: i32);
@@ -216,7 +220,6 @@ pub mod qobject {
         #[qinvokable]
         fn query_plugins_json(
             self: &FrancaController,
-            search: QString,
             favorites_only: bool,
             category_filter: i32,
             formats_mask: i32,
@@ -242,7 +245,7 @@ pub mod qobject {
             has_pos: bool,
             scene_x: f64,
             scene_y: f64,
-        );
+        ) -> QString;
         #[qinvokable]
         fn toggle_favorite(self: Pin<&mut FrancaController>, key: QString);
         #[qinvokable]
@@ -406,7 +409,7 @@ fn percent_decode_path(input: &str) -> String {
 pub struct FrancaControllerRust {
     core: FrancaCore,
     window_title: QString,
-    project_name: QString,
+    project_path: QString,
     project_dirty: bool,
     autosave_status: QString,
     pending_recovery_json: QString,
@@ -491,7 +494,7 @@ impl Default for FrancaControllerRust {
 
         Self {
             window_title: title,
-            project_name: QString::from(""),
+            project_path: QString::from(""),
             project_dirty: core.project_dirty,
             autosave_status: QString::from(""),
             pending_recovery_json: QString::from(&recovery_json),
@@ -575,12 +578,11 @@ impl qobject::FrancaController {
                 .core
                 .project_filename
                 .as_ref()
-                .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .unwrap_or(""),
         );
-        if *self.project_name() != pname {
-            self.as_mut().set_project_name(pname);
+        if *self.project_path() != pname {
+            self.as_mut().set_project_path(pname);
         }
         let dirty = self.rust().core.project_dirty;
         if *self.project_dirty() != dirty {
@@ -1176,6 +1178,15 @@ impl qobject::FrancaController {
         self.sync_properties();
     }
 
+    pub fn plugin_token(&self, id: i32) -> u32 {
+        self.rust().core.slots.get(id as usize).map_or(0, |s| s.instance)
+    }
+
+    pub fn resolve_plugin(&self, token: u32) -> i32 {
+        self.rust().core.slots.iter().find(|s| s.instance == token)
+            .map_or(-1, |s| s.plugin_id as i32)
+    }
+
     pub fn find_plugin_in_patchbay(mut self: Pin<&mut Self>, plugin_id: i32) {
         if plugin_id >= 0 {
             let core = &mut self.as_mut().rust_mut().core;
@@ -1191,6 +1202,9 @@ impl qobject::FrancaController {
                 core.selected_patchbay_plugins = core.patchbay.selected_plugin_ids();
                 core.pending.patchbay_dirty = true;
                 core.pending.focus_patchbay = true;
+            } else {
+                core.pending.alerts.push(("Find in Patchbay".into(),
+                    "This effect has no separate routing node. Use Patchbay mode for individual routing.".into()));
             }
         }
         self.sync_properties();
@@ -1567,7 +1581,6 @@ impl qobject::FrancaController {
     #[allow(clippy::too_many_arguments)]
     pub fn query_plugins_json(
         &self,
-        search: QString,
         favorites_only: bool,
         category_filter: i32,
         formats_mask: i32,
@@ -1576,7 +1589,6 @@ impl qobject::FrancaController {
         sort_asc: bool,
     ) -> QString {
         QString::from(&self.rust().core.query_plugins_json(
-            &search.to_string(),
             favorites_only,
             category_filter,
             formats_mask as u32,
@@ -1607,7 +1619,7 @@ impl qobject::FrancaController {
         has_pos: bool,
         scene_x: f64,
         scene_y: f64,
-    ) {
+    ) -> QString {
         let k = key.to_string();
         let found = self
             .rust()
@@ -1628,12 +1640,16 @@ impl qobject::FrancaController {
             } else {
                 None
             };
-            self.as_mut()
-                .rust_mut()
-                .core
-                .add_discovered_plugin_at(&p, rid, bridge_mode, spawn_pos);
+            let core = &mut self.as_mut().rust_mut().core;
+            if let Err(message) = core.add_discovered_plugin_at(&p, rid, bridge_mode, spawn_pos) {
+                self.sync_properties();
+                return QString::from(&message);
+            }
+        } else {
+            return QString::from("Plugin is no longer available.");
         }
         self.sync_properties();
+        QString::default()
     }
 
     pub fn toggle_favorite(mut self: Pin<&mut Self>, key: QString) {

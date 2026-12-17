@@ -56,6 +56,7 @@ unsafe extern "C" {
 }
 
 pub struct RackSlot {
+    pub instance: u32,
     pub plugin_id: u32,
     pub info: PluginInfo,
     pub active: bool,
@@ -76,6 +77,11 @@ impl RackSlot {
         (self.info.options_enabled & PLUGIN_OPTION_STANDALONE_NODE) != 0
     }
 
+    fn next_instance() -> u32 {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn from_host(host: &CarlaHost, plugin_id: u32) -> Self {
         let info = host.get_plugin_info(plugin_id);
         let active = host.get_internal_parameter_value(plugin_id, PARAMETER_ACTIVE) >= 0.5;
@@ -89,6 +95,7 @@ impl RackSlot {
         let in_ch = (audio.ins as usize).min(2);
         let out_ch = (audio.outs as usize).min(2);
         Self {
+            instance: Self::next_instance(),
             plugin_id,
             info,
             active,
@@ -1554,7 +1561,9 @@ impl FrancaCore {
         replace_id: Option<u32>,
         bridge_mode: i32,
     ) {
-        self.add_discovered_plugin_at(p, replace_id, bridge_mode, None);
+        if let Err(message) = self.add_discovered_plugin_at(p, replace_id, bridge_mode, None) {
+            self.pending.alerts.push(("Failed to Load Plugin".into(), message));
+        }
     }
 
     pub fn add_discovered_plugin_at(
@@ -1563,13 +1572,9 @@ impl FrancaCore {
         replace_id: Option<u32>,
         bridge_mode: i32,
         spawn_pos: Option<(f32, f32)>,
-    ) {
+    ) -> Result<(), String> {
         if !self.engine_running {
-            self.pending.alerts.push((
-                "Engine Stopped".into(),
-                "Start the audio engine before adding plugins.".into(),
-            ));
-            return;
+            return Err("Start the audio engine before adding plugins.".into());
         }
 
         // Capture existing patchbay wiring & box position before replacing a plugin
@@ -1632,10 +1637,12 @@ impl FrancaCore {
             None
         };
 
-        let mut loaded_ok = false;
-        if let Some(ref host) = self.host {
+        let result = {
+            let host = self.host.as_ref().ok_or("Audio engine unavailable")?;
             if let Some(rid) = replace_id {
-                let _ = host.replace_plugin(rid);
+                if !host.replace_plugin(rid) {
+                    return Err(format!("Could not replace plugin: {}", host.get_last_error()));
+                }
             }
             let name_opt = if p.name.is_empty() {
                 None
@@ -1660,17 +1667,17 @@ impl FrancaCore {
             if !ok {
                 let err = host.get_last_error();
                 logging::log_error(&format!("Failed to load plugin {}: {err}", p.name));
-                self.pending.alerts.push((
-                    "Failed to Load Plugin".into(),
-                    format!("Could not load '{}':\n{err}", p.name),
-                ));
+                Err(format!("Could not load '{}':\n{err}", p.name))
             } else {
-                loaded_ok = true;
+                Ok(())
             }
-        }
+        };
         self.drain_engine_events();
-
-        if loaded_ok {
+        if result.is_ok() {
+            if let Some(slot) = replace_id.and_then(|id| self.slots.get_mut(id as usize)) {
+                slot.instance = RackSlot::next_instance();
+                self.pending.rack_dirty = true;
+            }
             self.mark_dirty();
             if let (Some(rid), Some((old_name, capture_ext, wiring))) = (replace_id, captured_wiring)
             {
@@ -1689,6 +1696,7 @@ impl FrancaCore {
         } else {
             self.pending_patchbay_placement = None;
         }
+        result
     }
 
     fn try_apply_pending_spawn_pos(&mut self, group_id: u32, plugin_id: i32, name: &str) {
@@ -2236,6 +2244,7 @@ impl FrancaCore {
     pub fn rack_json(&self) -> String {
         #[derive(Serialize)]
         struct SlotDto<'a> {
+            instance: u32,
             plugin_id: u32,
             name: &'a str,
             format: &'a str,
@@ -2256,6 +2265,7 @@ impl FrancaCore {
             .iter()
             .filter(|s| !s.is_standalone_node())
             .map(|s| SlotDto {
+                instance: s.instance,
                 plugin_id: s.plugin_id,
                 name: &s.info.name,
                 format: plugin_type_label(s.info.ptype),
@@ -2571,7 +2581,6 @@ impl FrancaCore {
 
     pub fn query_plugins_json(
         &self,
-        search: &str,
         favorites_only: bool,
         category_filter: i32, // -1 = all
         formats_mask: u32,
@@ -2579,14 +2588,18 @@ impl FrancaCore {
         sort_col: i32,
         sort_asc: bool,
     ) -> String {
-        let q = search.trim().to_ascii_lowercase();
+        if let Some(r) = &self.discovery_runner {
+            return serde_json::json!({
+                "scanning": true, "scan_progress": r.progress(),
+                "scan_status": r.status_text(), "scan_found": r.discovered_count
+            }).to_string();
+        }
         let mut filtered: Vec<&DiscoveredPlugin> = self
             .db
             .plugins
             .iter()
             .filter(|p| {
-                let key = p.unique_key();
-                if favorites_only && !self.settings.favorite_plugins.contains(&key) {
+                if favorites_only && !self.settings.favorite_plugins.contains(&p.unique_key()) {
                     return false;
                 }
                 let fbit = match p.ptype {
@@ -2620,33 +2633,21 @@ impl FrancaCore {
                 if (types_mask & tbit) == 0 {
                     return false;
                 }
-                if !q.is_empty() {
-                    let hay = format!(
-                        "{} {} {} {}",
-                        p.name.to_ascii_lowercase(),
-                        p.maker.to_ascii_lowercase(),
-                        p.label.to_ascii_lowercase(),
-                        plugin_type_label(p.ptype).to_ascii_lowercase()
-                    );
-                    for term in q.split_whitespace() {
-                        if !hay.contains(term) {
-                            return false;
-                        }
-                    }
-                }
                 true
             })
             .collect();
 
-        filtered.sort_by(|a, b| {
-            let ord = match sort_col {
-                1 => plugin_type_label(a.ptype).cmp(plugin_type_label(b.ptype)),
-                2 => category_label(a.category).cmp(category_label(b.category)),
-                3 => a.maker.to_lowercase().cmp(&b.maker.to_lowercase()),
-                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            };
-            if sort_asc { ord } else { ord.reverse() }
+        filtered.sort_by_cached_key(|a| {
+            match sort_col {
+                1 => plugin_type_label(a.ptype).to_string(),
+                2 => category_label(a.category).to_string(),
+                3 => a.maker.to_lowercase(),
+                _ => a.name.to_lowercase(),
+            }
         });
+        if !sort_asc {
+            filtered.reverse();
+        }
 
         #[derive(Serialize)]
         struct ItemDto {
@@ -2669,10 +2670,6 @@ impl FrancaCore {
         #[derive(Serialize)]
         struct RespDto {
             total_count: usize,
-            scanning: bool,
-            scan_progress: f32,
-            scan_status: String,
-            scan_found: usize,
             items: Vec<ItemDto>,
         }
         let items: Vec<ItemDto> = filtered
@@ -2699,19 +2696,8 @@ impl FrancaCore {
             })
             .collect();
 
-        let (scanning, scan_progress, scan_status, scan_found) =
-            if let Some(ref r) = self.discovery_runner {
-                (true, r.progress(), r.status_text(), r.discovered_count)
-            } else {
-                (false, 0.0, String::new(), 0)
-            };
-
         let resp = RespDto {
             total_count: self.db.plugins.len(),
-            scanning,
-            scan_progress,
-            scan_status,
-            scan_found,
             items,
         };
         serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
@@ -2763,6 +2749,7 @@ impl FrancaCore {
         }
         #[derive(Serialize)]
         struct FilesDto {
+            error: String,
             folders: Vec<String>,
             selected_folder_idx: usize,
             current_dir: String,
@@ -2780,7 +2767,9 @@ impl FrancaCore {
 
         let mut dirs = Vec::new();
         let mut files = Vec::new();
-        if let Ok(read) = fs::read_dir(&self.current_dir) {
+        let listing = fs::read_dir(&self.current_dir);
+        let error = listing.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        if let Ok(read) = listing {
             for entry in read.flatten() {
                 let p = entry.path();
                 let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
@@ -2809,6 +2798,7 @@ impl FrancaCore {
         dirs.extend(files);
 
         let dto = FilesDto {
+            error,
             folders,
             selected_folder_idx: self.selected_folder_idx,
             current_dir: self.current_dir.to_string_lossy().into_owned(),
@@ -3598,6 +3588,7 @@ mod tests {
         info.name = name.into();
         info.options_enabled = options_enabled;
         RackSlot {
+            instance: RackSlot::next_instance(),
             plugin_id: pid,
             info,
             active: true,

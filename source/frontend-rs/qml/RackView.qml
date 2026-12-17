@@ -3,13 +3,15 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import org.kde.kirigami as Kirigami
 
 Rectangle {
     id: root
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
     color: Kirigami.Theme.backgroundColor
     required property var controller
+    property string addShortcut: ""
     property bool splitMode: false
     property var patchbayView: null
     readonly property bool compactMode: width < 550
@@ -19,25 +21,55 @@ Rectangle {
     property var categories: []
     property int selectedPluginId: -1
 
-    readonly property color accent: Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? "#44d9bd" : "#08796e"
-    readonly property int rowHeight: dense.checked ? 42 : Math.max(66, Kirigami.Units.gridUnit * 3)
+    property alias compactRows: dense.checked
+    readonly property int rowHeight: dense.checked ? Math.max(36, Kirigami.Units.gridUnit * 2)
+        : Math.max(54, Kirigami.Units.gridUnit * 3)
     readonly property int rowPitch: rowHeight + rackList.spacing
-    readonly property bool showMix: width >= 820 && !dense.checked
-    readonly property int inset: compactMode ? 5 : 16
+    readonly property bool showMix: width >= Math.max(820, Kirigami.Units.gridUnit * 44) && !dense.checked
+    readonly property int inset: compactMode ? Kirigami.Units.smallSpacing : Kirigami.Units.largeSpacing
 
     readonly property bool searchFocused: search.activeFocus
 
+    property bool finding: false
+    activeFocusOnTab: true
+    readonly property int selectedIndex: rackItems.findIndex(s => s.plugin_id === selectedPluginId)
+    function choose(i) {
+        if (i < 0 || i >= rackItems.length) return;
+        focusPlugin(rackItems[i].plugin_id);
+        pluginSelected(selectedPluginId);
+    }
+    Keys.onPressed: event => {
+        if (!root.activeFocus || !rackItems.length) return;
+        const i = selectedIndex;
+        const slot = rackItems[i];
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            const j = i < 0 ? 0 : i + (event.key === Qt.Key_Up ? -1 : 1);
+            if (event.modifiers & Qt.AltModifier) {
+                if (slot && rackItems[j]) controller.move_plugin(slot.plugin_id, rackItems[j].plugin_id);
+            } else choose(j);
+        } else if (event.key === Qt.Key_Home) choose(0);
+        else if (event.key === Qt.Key_End) choose(rackItems.length - 1);
+        else if (!slot) return;
+        else if (event.key === Qt.Key_Delete && !event.modifiers) controller.remove_plugin(slot.plugin_id);
+        else if (event.key === Qt.Key_F2) openRenamePlugin(slot.plugin_id, slot.name);
+        else if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) ctxMenu.openFor(slot, i);
+        else if (event.key === Qt.Key_Enter || event.key === Qt.Key_Return) openPluginEdit(slot.plugin_id);
+        else return;
+        event.accepted = true;
+    }
+
     function findPlugin() {
+        finding = true;
         search.forceActiveFocus();
         search.selectAll();
     }
 
-    function jump(next) {
+    function jump(next, backwards) {
         const query = search.text.trim().toLowerCase();
         if (!query) return;
         const start = next ? rackItems.findIndex(slot => slot.plugin_id === selectedPluginId) + 1 : 0;
         for (let i = 0; i < rackItems.length; ++i) {
-            const slot = rackItems[(start + i) % rackItems.length];
+            const slot = rackItems[backwards ? (selectedIndex - i - 1 + 2 * rackItems.length) % rackItems.length : (start + i) % rackItems.length];
             if (slot.name.toLowerCase().includes(query)) {
                 focusPlugin(slot.plugin_id);
                 pluginSelected(slot.plugin_id);
@@ -62,39 +94,13 @@ Rectangle {
                 text: fader.supported ? Math.round(slider.value * 100) + "%" : "—"
             }
         }
-        T.Slider {
+        AudioSlider {
             id: slider
-            implicitHeight: 24
-            hoverEnabled: true
-            handle: Rectangle {
-                implicitWidth: 14
-                implicitHeight: 14
-                x: slider.visualPosition * (slider.width - width)
-                y: (slider.height - height) / 2
-                radius: 7
-                visible: slider.enabled
-                color: Kirigami.Theme.backgroundColor
-                border.width: slider.pressed || slider.hovered || slider.visualFocus ? 3 : 2
-                border.color: slider.visualFocus ? Kirigami.Theme.highlightColor : root.accent
-            }
+            defaultValue: 1
             Layout.fillWidth: true
-            implicitWidth: 80
+            Layout.minimumWidth: 60
             enabled: fader.supported
-            background: Rectangle {
-                x: slider.handle.width / 2
-                y: (slider.height - height) / 2
-                width: slider.availableWidth - slider.handle.width
-                height: 5
-                radius: 3
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.14)
-                Rectangle {
-                    height: parent.height
-                    width: slider.visualPosition * parent.width
-                    radius: 3
-                    color: root.accent
-                }
-            }
-            Accessible.name: fader.title
+            Accessible.name: fader.title + " " + (fader.pid + 1)
             to: fader.param === -3 ? 1 : 1.27
             onMoved: root.controller.set_internal_param(fader.pid, fader.param, value)
             Binding {
@@ -136,7 +142,7 @@ Rectangle {
             var srcPid = root.rackItems[src].plugin_id;
             var dstPid = root.rackItems[dst].plugin_id;
             root.controller.move_plugin(srcPid, dstPid);
-            root.selectedPluginId = dstPid;
+
         }
     }
 
@@ -172,7 +178,12 @@ Rectangle {
     }
 
     function parseRack() {
+        const previous = rackItems[selectedIndex];
         try { rackItems = JSON.parse(controller.rack_json); } catch (e) { rackItems = []; }
+        if (previous && previous.instance) {
+            const next = rackItems.find(s => s.instance === previous.instance);
+            selectedPluginId = next ? next.plugin_id : -1;
+        }
     }
     function parseMeters() {
         if (!root.visible) return;
@@ -218,32 +229,47 @@ Rectangle {
             Layout.margins: root.inset
             spacing: root.compactMode ? 2 : 8
             Kirigami.Heading {
+                visible: !root.compactMode || !root.finding
                 level: 2
                 text: qsTr("Rack")
             }
             Controls.Label {
-                visible: root.rackItems.length > 0
+                visible: root.rackItems.length > 0 && !(root.compactMode && root.finding)
                 text: root.compactMode ? root.rackItems.length
                     : qsTr("%1 of %2 active").arg(root.rackItems.filter(slot => slot.active).length).arg(root.rackItems.length)
                 opacity: 0.72
             }
             Item { Layout.fillWidth: true }
-            Controls.TextField {
+            Controls.ToolButton {
+                visible: root.compactMode && root.splitMode && !root.finding && root.rackItems.length > 0
+                icon.name: "edit-find"
+                text: qsTr("Find Plugin")
+                display: Controls.AbstractButton.IconOnly
+                onClicked: root.findPlugin()
+            }
+            Kirigami.SearchField {
                 id: search
-                visible: (!root.compactMode || !root.splitMode) && root.rackItems.length > 0
+                autoAccept: false
+                focusSequences: []
+                visible: (root.finding || !root.compactMode || !root.splitMode) && root.rackItems.length > 0
                 Layout.preferredWidth: 210
                 Layout.minimumWidth: 80
                 placeholderText: root.splitMode ? qsTr("Find plugin") : qsTr("Find plugin  ·  Ctrl+F")
                 onTextEdited: root.jump(false)
                 onVisibleChanged: if (!visible) clear()
                 onAccepted: root.jump(true)
-                Keys.onEscapePressed: { clear(); root.forceActiveFocus(); }
+                Keys.onEscapePressed: { clear(); root.finding = false; root.forceActiveFocus(); }
+                Keys.onDownPressed: { root.finding = false; root.forceActiveFocus(); }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_F3) { root.jump(true, event.modifiers & Qt.ShiftModifier); event.accepted = true; }
+                }
                 Controls.ToolTip.visible: activeFocus && text.trim().length > 0
                     && !root.rackItems.some(slot => slot.name.toLowerCase().includes(text.trim().toLowerCase()))
                 Controls.ToolTip.text: qsTr("No matching plugins")
             }
             Controls.ToolButton {
                 id: dense
+                visible: !root.compactMode || !root.finding
                 text: root.compactMode ? qsTr("Compact rows") : qsTr("Compact")
                 icon.name: "view-list-text"
                 display: root.compactMode ? Controls.AbstractButton.IconOnly : Controls.AbstractButton.TextBesideIcon
@@ -253,6 +279,7 @@ Rectangle {
             }
             Controls.ToolButton {
                 visible: root.splitMode
+                Accessible.name: Controls.ToolTip.text
                 icon.name: "view-preview"
                 checkable: true
                 checked: root.controller.split_minimap_dock !== 0
@@ -262,11 +289,12 @@ Rectangle {
             }
             Controls.ToolButton {
                 visible: root.splitMode
+                Accessible.name: Controls.ToolTip.text
                 icon.name: "list-add"
                 enabled: root.controller.engine_running
                 onClicked: root.openAddPlugin()
                 Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: qsTr("Add Plugin (Ctrl+P)")
+                Controls.ToolTip.text: qsTr("Add Plugin") + (root.addShortcut ? " (" + root.addShortcut + ")" : "")
             }
         }
 
@@ -274,7 +302,7 @@ Rectangle {
         Minimap {
             visible: root.splitMode && root.patchbayView !== null && root.controller.split_minimap_dock === 1
             Layout.fillWidth: true
-            Layout.preferredHeight: 120
+            Layout.preferredHeight: Math.min(120, root.height * 0.3)
             Layout.margins: 4
             showDockControls: true
             dockMode: 1
@@ -303,10 +331,10 @@ Rectangle {
                 width: parent.width - 32
                 visible: root.rackItems.length === 0
                 text: root.controller.engine_running ? qsTr("Your rack is empty") : qsTr("Audio is stopped")
-                explanation: root.controller.engine_running
-                    ? qsTr("Add a plugin with Ctrl+P or drop a project here.")
+                explanation: parent.height < 170 ? "" : root.controller.engine_running
+                    ? qsTr("Add a plugin or drop a project here.")
                     : qsTr("Start the engine to load a project or add plugins.")
-                icon.source: "qrc:/franca.png"
+                icon.source: parent.height >= 270 ? "qrc:/franca.png" : ""
                 helpfulAction: Kirigami.Action {
                     text: root.controller.engine_running ? qsTr("Add Plugin…") : qsTr("Start Audio")
                     icon.name: root.controller.engine_running ? "list-add" : "media-playback-start"
@@ -324,7 +352,7 @@ Rectangle {
                 ListView {
                     id: rackList
                     model: root.rackItems
-                    spacing: dense.checked ? 2 : 6
+                    spacing: 1
                     clip: true
                     interactive: root.dragSourceIdx < 0
                     boundsBehavior: Flickable.StopAtBounds
@@ -335,6 +363,7 @@ Rectangle {
                         required property int index
 
                         readonly property int pid: modelData.plugin_id
+                        readonly property bool hasAudio: modelData.in_channels !== 0 || modelData.out_channels !== 0
                         readonly property bool isActive: !!modelData.active
                         readonly property bool isSelected: root.selectedPluginId === pid
                         readonly property bool isUnavailable: !!modelData.unavailable_error
@@ -348,10 +377,10 @@ Rectangle {
 
                         Rectangle {
                             anchors.fill: parent
-                            radius: 7
-                            color: rowItem.isSelected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14)
-                                : Qt.alpha(Kirigami.Theme.textColor, rowMouse.containsMouse ? 0.075 : 0.035)
-                            border.color: rowItem.isSelected ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                            color: rowItem.isSelected ? Qt.alpha(Kirigami.Theme.highlightColor, root.activeFocus ? 0.27 : 0.12)
+                                : Qt.alpha(Kirigami.Theme.textColor, rowMouse.containsMouse ? 0.075 : 0)
+                            border.color: rowItem.isSelected && root.activeFocus ? Kirigami.Theme.highlightColor : "transparent"
+                            Kirigami.Separator { anchors.bottom: parent.bottom; width: parent.width; visible: !rowItem.isSelected }
                         }
                         Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
@@ -381,6 +410,7 @@ Rectangle {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
 
                             onPressed: function(mouse) {
+                                root.forceActiveFocus();
                                 root.selectedPluginId = rowItem.pid;
                             }
                             onClicked: function(mouse) {
@@ -462,7 +492,7 @@ Rectangle {
                                 checkable: true
                                 checked: rowItem.isActive
                                 icon.color: rowItem.isActive
-                                    ? root.accent
+                                    ? Kirigami.Theme.highlightColor
                                     : Kirigami.Theme.disabledTextColor
                                 enabled: !rowItem.isUnavailable
                                 text: rowItem.isActive ? qsTr("Bypass effect") : qsTr("Enable effect")
@@ -483,7 +513,7 @@ Rectangle {
                                     text: rowItem.modelData.name
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    font.bold: rowItem.isActive || rowItem.isSelected
+                                    font.bold: rowItem.isSelected
                                     color: rowItem.isUnavailable ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                                     opacity: rowItem.isActive || rowItem.isUnavailable ? 1 : 0.6
                                     Controls.ToolTip.visible: nameHover.hovered
@@ -505,14 +535,14 @@ Rectangle {
                             }
 
                             MixFader {
-                                visible: root.showMix
+                                visible: root.showMix && supported
                                 pid: rowItem.pid
                                 param: -3
                                 title: qsTr("Wet")
                                 supported: !!rowItem.modelData.can_drywet && !rowItem.isUnavailable
                             }
                             MixFader {
-                                visible: root.showMix
+                                visible: root.showMix && supported
                                 Layout.leftMargin: 14
                                 Layout.rightMargin: 14
                                 pid: rowItem.pid
@@ -528,13 +558,14 @@ Rectangle {
                             }
 
                             ColumnLayout {
-                                visible: !root.compactMode
+                                visible: !root.compactMode && rowItem.hasAudio
                                 spacing: 2
                                 Controls.Label { text: qsTr("IN"); font: Kirigami.Theme.smallFont; opacity: 0.7 }
                                 Controls.Label { text: qsTr("OUT"); font: Kirigami.Theme.smallFont; opacity: 0.7 }
                             }
                             // Input and output peak meters
                             ColumnLayout {
+                                visible: rowItem.hasAudio
                                 spacing: 3
                                 opacity: rowItem.isActive ? 1.0 : 0.35
                                 PeakMeter {
@@ -564,6 +595,7 @@ Rectangle {
                             Controls.ToolButton {
                                 visible: root.width >= 360
                                 icon.name: "window-new"
+                                Accessible.name: qsTr("Plugin Editor for %1").arg(rowItem.modelData.name)
                                 enabled: !!rowItem.modelData.has_custom_ui && !rowItem.isUnavailable
                                 checkable: true
                                 checked: !!rowItem.modelData.custom_ui_visible
@@ -578,6 +610,7 @@ Rectangle {
                             Controls.ToolButton {
                                 visible: root.width >= 310
                                 icon.name: "view-media-equalizer"
+                                Accessible.name: qsTr("Parameters for %1").arg(rowItem.modelData.name)
                                 enabled: !rowItem.isUnavailable
                                 opacity: rowItem.isActive ? 1.0 : 0.45
                                 onClicked: root.openPluginEdit(rowItem.pid)
@@ -586,7 +619,8 @@ Rectangle {
                             }
 
                             Controls.ToolButton {
-                                icon.name: "application-menu"
+                                icon.name: "overflow-menu"
+                                Accessible.name: qsTr("More Actions for %1").arg(rowItem.modelData.name)
                                 opacity: rowItem.isActive ? 1.0 : 0.45
                                 onClicked: ctxMenu.openFor(rowItem.modelData, rowItem.index)
                                 Controls.ToolTip.visible: hovered
@@ -602,7 +636,7 @@ Rectangle {
         Minimap {
             visible: root.splitMode && root.patchbayView !== null && root.controller.split_minimap_dock === 2
             Layout.fillWidth: true
-            Layout.preferredHeight: 120
+            Layout.preferredHeight: Math.min(120, root.height * 0.3)
             Layout.margins: 4
             showDockControls: true
             dockMode: 2
@@ -740,6 +774,7 @@ Rectangle {
         Controls.MenuSeparator {}
         Controls.MenuItem {
             text: qsTr("Find in Patchbay")
+            enabled: root.controller.show_routing_mode_toggle || root.controller.driver_name === "JACK"
             icon.name: "edit-find"
             onTriggered: root.controller.find_plugin_in_patchbay(ctxMenu.targetSlot.plugin_id)
         }

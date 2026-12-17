@@ -3,7 +3,7 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
-import QtQuick.Templates as T
+import QtCore
 import org.kde.kirigami as Kirigami
 import org.franca.app 1.0
 
@@ -22,13 +22,29 @@ Controls.ApplicationWindow {
         if (ctrl.split_view !== split)
             ctrl.set_layout_toggle("split_view", split);
         currentPage = page;
+        (split || page === 1 ? patchbayView : rackView).forceActiveFocus();
     }
 
     property bool forceClose: false
     property bool syncGuard: false
-    readonly property bool logsTabActive: ctrl.show_logs && mainWindow.currentPage === 2
-    readonly property bool rackVisible: !logsTabActive && (ctrl.split_view || mainWindow.currentPage === 0)
-    readonly property bool patchbayVisible: !logsTabActive && (ctrl.split_view || mainWindow.currentPage === 1)
+    readonly property var defaultKeys: ["Ctrl+P", "Alt+1", "Alt+2", "Alt+3", "", ""]
+    Settings {
+        id: layoutPrefs
+        category: "Workspace"
+        property var keys: mainWindow.defaultKeys.slice()
+        property bool transport: false
+        property bool logs: false
+        property bool compact: false
+        property bool minimap: true
+    }
+    readonly property bool rackVisible: ctrl.split_view || currentPage === 0
+    readonly property bool patchbayVisible: ctrl.split_view || currentPage === 1
+    function containsFocus(pane) {
+        for (let item = activeFocusItem; item; item = item.parent)
+            if (item === pane) return true;
+        return false;
+    }
+    readonly property bool canvasFocus: patchbayVisible && containsFocus(patchbayView)
 
     function loadFiles(paths) {
         while (paths.length) {
@@ -69,9 +85,9 @@ Controls.ApplicationWindow {
         }
         onIpc_ui_action: function(action, payload) {
             if (action === "view.tab") {
-                if (payload === "rack") mainWindow.currentPage = 0;
+                if (payload === "rack") { layoutPrefs.logs = false; mainWindow.currentPage = 0; }
                 else if (payload === "patchbay") mainWindow.currentPage = ctrl.split_view ? 0 : 1;
-                else if (payload === "logs" && ctrl.show_logs) mainWindow.currentPage = 2;
+                else if (payload === "logs") layoutPrefs.logs = true;
             } else if (action === "canvas.zoom") {
                 if (payload === "fit") patchbayView.zoomFit();
                 else if (payload === "reset") patchbayView.zoomReset();
@@ -100,11 +116,10 @@ Controls.ApplicationWindow {
         onFocus_patchbay_requested: {
             if (!ctrl.split_view) {
                 mainWindow.currentPage = 1;
-            } else if (mainWindow.currentPage === 2) {
-                mainWindow.currentPage = 0;
+
             }
         }
-        onShow_logsChanged: { if (!ctrl.show_logs && mainWindow.currentPage === 2) mainWindow.currentPage = 0; }
+
         onSplit_viewChanged: {
             if (ctrl.split_view && mainWindow.currentPage === 1) {
                 mainWindow.currentPage = 0;
@@ -138,60 +153,108 @@ Controls.ApplicationWindow {
             dialogs.confirmAction("quit", function() { mainWindow.captureQuit(); });
             return;
         }
+        patchbayView.saveViewport();
         pollTimer.stop();
         ctrl.shutdown_clean();
     }
 
-    // Keyboard Shortcuts
-    Shortcut { sequences: [StandardKey.New]; enabled: ctrl.engine_running; onActivated: dialogs.confirmAction("new", function() { ctrl.file_new(); }) }
-    Shortcut { sequences: [StandardKey.Open]; enabled: ctrl.engine_running; onActivated: dialogs.confirmAction("open", function() { ctrl.file_open(); }) }
-    Shortcut { sequences: [StandardKey.Save]; enabled: ctrl.engine_running; onActivated: ctrl.file_save() }
-    Shortcut { sequences: [StandardKey.SaveAs]; enabled: ctrl.engine_running; onActivated: ctrl.file_save_as() }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: ctrl.can_undo; onActivated: ctrl.undo() }
-    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: ctrl.can_redo; onActivated: ctrl.redo() }
-    Shortcut { sequence: "Ctrl+P"; enabled: ctrl.engine_running; onActivated: addPluginDlg.openForAdd() }
-    Shortcut { sequence: "Ctrl+\\"; onActivated: ctrl.set_layout_toggle("split_view", !ctrl.split_view) }
-    Shortcut { sequence: "Alt+1"; onActivated: mainWindow.showWorkspace(0, false) }
-    Shortcut { sequence: "Alt+2"; onActivated: mainWindow.showWorkspace(1, false) }
-    Shortcut { sequence: "Alt+3"; onActivated: mainWindow.showWorkspace(0, true) }
-    Shortcut { sequence: "Ctrl+F"; enabled: mainWindow.rackVisible && !ctrl.split_view; onActivated: rackView.findPlugin() }
-    Shortcut { sequence: "Ctrl+F"; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.openSearch() }
-    Shortcut { sequence: "Ctrl+G"; enabled: ctrl.engine_running && mainWindow.patchbayVisible; onActivated: { ctrl.arrange_patchbay(); patchbayView.zoomFit(); } }
-    Shortcut { sequences: ["Ctrl+R", "F5"]; enabled: ctrl.engine_running && mainWindow.patchbayVisible; onActivated: ctrl.refresh_patchbay() }
-    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.zoomIn() }
-    Shortcut { sequence: "Ctrl+-"; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.zoomOut() }
-    Shortcut { sequence: "Ctrl+1"; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.zoomReset() }
-    Shortcut { sequence: "Home"; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.zoomFit() }
-    Shortcut { sequence: "Ctrl+A"; enabled: mainWindow.patchbayVisible; onActivated: patchbayView.selectAllBoxes() }
-    Shortcut {
-        sequences: [StandardKey.Delete]
-        enabled: mainWindow.rackVisible && !rackView.searchFocused && !patchbayView.searchOpen && rackView.selectedPluginId >= 0
-        onActivated: ctrl.remove_plugin(rackView.selectedPluginId)
+    Controls.Action { id: newAction; shortcut: StandardKey.New; text: qsTr("New"); icon.name: "document-new"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("new", function() { ctrl.file_new(); }) }
+    Controls.Action { id: openAction; shortcut: StandardKey.Open; text: qsTr("Open…"); icon.name: "document-open"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("open", function() { ctrl.file_open(); }) }
+    Controls.Action { id: saveAction; shortcut: StandardKey.Save; text: qsTr("Save"); icon.name: "document-save"; enabled: ctrl.engine_running; onTriggered: ctrl.file_save() }
+    Controls.Action { id: saveAsAction; shortcut: StandardKey.SaveAs; text: qsTr("Save As…"); icon.name: "document-save-as"; enabled: ctrl.engine_running; onTriggered: ctrl.file_save_as() }
+    Controls.Action { id: undoAction; shortcut: StandardKey.Undo; text: ctrl.undo_label; icon.name: "edit-undo"; enabled: ctrl.can_undo; onTriggered: ctrl.undo() }
+    Controls.Action { id: redoAction; shortcut: StandardKey.Redo; text: ctrl.redo_label; icon.name: "edit-redo"; enabled: ctrl.can_redo; onTriggered: ctrl.redo() }
+    Controls.Action { id: addAction; shortcut: layoutPrefs.keys[0]; text: qsTr("Add Plugin…"); icon.name: "list-add"; enabled: ctrl.engine_running; onTriggered: addPluginDlg.openForAdd() }
+    Controls.Action { id: quitAction; shortcut: StandardKey.Quit; text: qsTr("Quit"); icon.name: "application-exit"; onTriggered: mainWindow.close() }
+    Controls.Action { id: startAction; shortcut: layoutPrefs.keys[4]; text: qsTr("Start"); icon.name: "media-playback-start"; enabled: !ctrl.engine_running; onTriggered: ctrl.start_engine() }
+    Controls.Action { id: stopAction; shortcut: layoutPrefs.keys[5]; text: qsTr("Stop"); icon.name: "media-playback-stop"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("stop", function() { ctrl.stop_engine(); }) }
+    Controls.Action {
+        id: filesAction
+        text: qsTr("Files")
+        icon.name: "sidebar-show-symbolic"
+        checkable: true
+        checked: ctrl.show_side_panel
+        onTriggered: ctrl.set_layout_toggle("show_side_panel", checked)
     }
-    Shortcut { sequences: [StandardKey.Quit]; onActivated: mainWindow.close() }
+    Shortcut { sequence: "Ctrl+Y"; enabled: ctrl.can_redo; onActivated: ctrl.redo() }
+    Shortcut { sequence: "Ctrl+\\"; onActivated: ctrl.set_layout_toggle("split_view", !ctrl.split_view) }
+    Controls.Action { id: rackAction; text: qsTr("Rack"); shortcut: layoutPrefs.keys[1]; onTriggered: mainWindow.showWorkspace(0, false) }
+    Controls.Action { id: patchAction; text: qsTr("Patchbay"); shortcut: layoutPrefs.keys[2]; onTriggered: mainWindow.showWorkspace(1, false) }
+    Controls.Action { id: splitAction; text: qsTr("Split"); shortcut: layoutPrefs.keys[3]; onTriggered: mainWindow.showWorkspace(0, true) }
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: mainWindow.active
+        onActivated: {
+            if (side.visible && mainWindow.containsFocus(side)) side.findFile();
+            else if (mainWindow.rackVisible && (!ctrl.split_view || mainWindow.containsFocus(rackView))) rackView.findPlugin();
+            else patchbayView.openSearch();
+        }
+    }
+    Shortcut { sequence: "Ctrl+L"; onActivated: { if (!ctrl.show_side_panel) ctrl.set_layout_toggle("show_side_panel", true); Qt.callLater(side.editLocation); } }
+    Shortcut { sequence: "Ctrl+G"; enabled: ctrl.engine_running && mainWindow.canvasFocus; onActivated: { ctrl.arrange_patchbay(); patchbayView.zoomFit(); } }
+    Shortcut { sequences: ["Ctrl+R", "F5"]; enabled: ctrl.engine_running && mainWindow.canvasFocus; onActivated: ctrl.refresh_patchbay() }
+    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: mainWindow.canvasFocus; onActivated: patchbayView.zoomIn() }
+    Shortcut { sequence: "Ctrl+-"; enabled: mainWindow.canvasFocus; onActivated: patchbayView.zoomOut() }
+    Shortcut { sequence: "Ctrl+1"; enabled: mainWindow.canvasFocus; onActivated: patchbayView.zoomReset() }
+    Shortcut { sequence: "Home"; enabled: patchbayView.activeFocus; onActivated: patchbayView.zoomFit() }
+    Shortcut { sequence: "Ctrl+A"; enabled: patchbayView.activeFocus; onActivated: patchbayView.selectAllBoxes() }
 
     // Native KDE Menu Bar
     menuBar: Controls.MenuBar {
         Controls.Menu {
             title: qsTr("&File")
-            Controls.MenuItem { text: qsTr("New"); icon.name: "document-new"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("new", function() { ctrl.file_new(); }) }
-            Controls.MenuItem { text: qsTr("Open…"); icon.name: "document-open"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("open", function() { ctrl.file_open(); }) }
-            Controls.MenuItem { text: qsTr("Save"); icon.name: "document-save"; enabled: ctrl.engine_running; onTriggered: ctrl.file_save() }
-            Controls.MenuItem { text: qsTr("Save As…"); icon.name: "document-save-as"; enabled: ctrl.engine_running; onTriggered: ctrl.file_save_as() }
+            Controls.MenuItem { action: newAction }
+            Controls.MenuItem { action: openAction }
+            Controls.MenuItem { action: saveAction }
+            Controls.MenuItem { action: saveAsAction }
             Controls.MenuSeparator {}
-            Controls.MenuItem { text: qsTr("Quit"); icon.name: "application-exit"; onTriggered: mainWindow.close() }
+            Controls.MenuItem { action: quitAction }
         }
 
         Controls.Menu {
             title: qsTr("&Edit")
-            Controls.MenuItem { text: ctrl.undo_label; icon.name: "edit-undo"; enabled: ctrl.can_undo; onTriggered: ctrl.undo() }
-            Controls.MenuItem { text: ctrl.redo_label; icon.name: "edit-redo"; enabled: ctrl.can_redo; onTriggered: ctrl.redo() }
+            Controls.MenuItem { action: undoAction }
+            Controls.MenuItem { action: redoAction }
+        }
+
+        Controls.Menu {
+            title: qsTr("&View")
+            Controls.MenuItem { action: rackAction }
+            Controls.MenuItem { action: patchAction }
+            Controls.MenuItem { action: splitAction }
+            Controls.MenuSeparator {}
+            Controls.MenuItem { action: filesAction }
+            Controls.MenuItem { text: qsTr("Transport"); checkable: true; checked: layoutPrefs.transport; onTriggered: layoutPrefs.transport = checked }
+            Controls.MenuItem {
+                text: qsTr("Minimap")
+                checkable: true
+                checked: ctrl.split_view ? ctrl.split_minimap_dock !== 0 : layoutPrefs.minimap
+                onTriggered: {
+                    if (ctrl.split_view) ctrl.apply_split_minimap_dock(checked ? 2 : 0);
+                    else layoutPrefs.minimap = checked;
+                }
+            }
+            Controls.MenuItem { text: qsTr("Compact Rack"); checkable: true; checked: rackView.compactRows; onTriggered: rackView.compactRows = checked }
+            Controls.MenuItem { text: qsTr("Logs"); checkable: true; checked: layoutPrefs.logs; onTriggered: layoutPrefs.logs = checked }
+            Controls.MenuItem { text: qsTr("Show Toolbar"); checkable: true; checked: ctrl.show_toolbar; onTriggered: ctrl.set_layout_toggle("show_toolbar", checked) }
+            Controls.MenuItem {
+                text: qsTr("Show Patchbay Peak Meters")
+                checkable: true
+                checked: ctrl.show_meters
+                onToggled: ctrl.set_layout_toggle("show_meters", checked)
+            }
+            Controls.MenuItem {
+                text: qsTr("Show Patchbay Keyboard")
+                checkable: true
+                checked: ctrl.show_keyboard
+                onToggled: ctrl.set_layout_toggle("show_keyboard", checked)
+            }
         }
 
         Controls.Menu {
             title: qsTr("E&ngine")
-            Controls.MenuItem { text: qsTr("Start"); icon.name: "media-playback-start"; enabled: !ctrl.engine_running; onTriggered: ctrl.start_engine() }
-            Controls.MenuItem { text: qsTr("Stop"); icon.name: "media-playback-stop"; enabled: ctrl.engine_running; onTriggered: dialogs.confirmAction("stop", function() { ctrl.stop_engine(); }) }
+            Controls.MenuItem { action: startAction }
+            Controls.MenuItem { action: stopAction }
             Controls.MenuSeparator {}
             Controls.MenuItem { text: qsTr("Panic (All Notes Off)"); enabled: ctrl.engine_running; onTriggered: ctrl.engine_panic() }
             Controls.MenuItem { text: qsTr("Clear Xruns"); enabled: ctrl.engine_running; onTriggered: ctrl.clear_xruns() }
@@ -200,7 +263,7 @@ Controls.ApplicationWindow {
 
         Controls.Menu {
             title: qsTr("&Plugin")
-            Controls.MenuItem { text: qsTr("Add Plugin…"); icon.name: "list-add"; enabled: ctrl.engine_running; onTriggered: addPluginDlg.openForAdd() }
+            Controls.MenuItem { action: addAction }
             Controls.MenuItem {
                 text: qsTr("Add JACK Application…")
                 visible: ctrl.jack_apps_enabled
@@ -225,7 +288,7 @@ Controls.ApplicationWindow {
         }
 
         Controls.Menu {
-            title: qsTr("&Canvas")
+            title: qsTr("&Routing")
             enabled: ctrl.engine_running
             Controls.MenuItem {
                 text: qsTr("Plugin Routing (Internal)")
@@ -242,14 +305,6 @@ Controls.ApplicationWindow {
             Controls.MenuSeparator {}
             Controls.MenuItem { text: qsTr("Arrange"); icon.name: "view-sort-ascending"; onTriggered: { ctrl.arrange_patchbay(); patchbayView.zoomFit(); } }
             Controls.MenuItem { text: qsTr("Refresh"); icon.name: "view-refresh"; onTriggered: ctrl.refresh_patchbay() }
-            Controls.MenuSeparator {}
-            Controls.MenuItem {
-                text: qsTr("Side-by-Side Split View")
-                icon.name: "view-split-left-right"
-                checkable: true
-                checked: ctrl.split_view
-                onToggled: ctrl.set_layout_toggle("split_view", checked)
-            }
             Controls.MenuSeparator {}
             Controls.Menu {
                 title: qsTr("Zoom")
@@ -271,45 +326,28 @@ Controls.ApplicationWindow {
         Controls.Menu {
             title: qsTr("&Settings")
             Controls.MenuItem {
-                text: qsTr("Show Main Toolbar")
-                checkable: true
-                checked: ctrl.show_toolbar
-                onToggled: ctrl.set_layout_toggle("show_toolbar", checked)
+                text: qsTr("Configure Keyboard Shortcuts…")
+                icon.name: "configure-shortcuts"
+                onTriggered: {
+                    shortcuts.source = "ShortcutDialog.qml";
+                    if (shortcuts.item) shortcuts.item.configure(layoutPrefs, mainWindow.defaultKeys, [addAction, rackAction, patchAction, splitAction, startAction, stopAction]);
+                    else dialogs.openAlert(text, qsTr("Install KDE Quick Controls to edit shortcuts."));
+                }
             }
             Controls.MenuItem {
-                text: qsTr("Show Files, Transport and Minimap")
-                checkable: true
-                checked: ctrl.show_side_panel
-                onToggled: ctrl.set_layout_toggle("show_side_panel", checked)
-            }
-            Controls.MenuItem {
-                text: qsTr("Show Patchbay Peak Meters")
-                checkable: true
-                checked: ctrl.show_meters
-                onToggled: ctrl.set_layout_toggle("show_meters", checked)
-            }
-            Controls.MenuItem {
-                text: qsTr("Show Patchbay Keyboard")
-                checkable: true
-                checked: ctrl.show_keyboard
-                onToggled: ctrl.set_layout_toggle("show_keyboard", checked)
-            }
-            Controls.MenuItem {
-                text: qsTr("Split View (Rack + Patchbay)")
-                checkable: true
-                checked: ctrl.split_view
-                onToggled: ctrl.set_layout_toggle("split_view", checked)
-            }
-            Controls.MenuSeparator {}
-            Controls.MenuItem {
-                text: qsTr("Configure Franca…")
-                icon.name: "configure"
-                onTriggered: settingsDlg.openSettings()
+                action: Controls.Action {
+                    text: qsTr("Configure Franca…")
+                    icon.name: "configure"
+                    shortcut: "Ctrl+Shift+,"
+                    onTriggered: settingsDlg.openSettings()
+                }
             }
         }
 
         Controls.Menu {
             title: qsTr("&Help")
+            Controls.MenuItem { text: qsTr("Keyboard and Mouse Shortcuts"); onTriggered: dialogs.openAlert(text,
+                qsTr("%1   Add plugin\nCtrl+Enter   Add and continue\nCtrl+F   Search active pane\nCtrl+L   File location\nF2   Rename effect\nAlt+↑ / ↓   Move effect\nShift+F10   Effect menu\nShift+drag   Fine adjustment\nDouble-click slider   Reset\n\nRouting\nDrag between ports to connect.\nMiddle-drag to pan. Ctrl+middle-drag to cut cables.\nShift+click to extend selection. Esc to cancel.").arg(layoutPrefs.keys[0] || qsTr("Unassigned"))) }
             Controls.MenuItem {
                 text: qsTr("About Franca")
                 icon.name: "help-about"
@@ -318,119 +356,55 @@ Controls.ApplicationWindow {
         }
     }
 
+    Loader { id: shortcuts }
+
     component IconAction: Controls.ToolButton {
         display: Controls.AbstractButton.IconOnly
         Controls.ToolTip.visible: hovered
         Controls.ToolTip.text: text
     }
 
-    header: Controls.ToolBar {
-        implicitHeight: Math.max(48, tools.implicitHeight + 12)
-        RowLayout {
-            id: tools
-            anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 4
-
-            Image {
-                visible: mainWindow.width >= 880
-                source: "qrc:/franca.png"
-                sourceSize.width: 32
-                sourceSize.height: 32
-                Layout.rightMargin: 5
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.preferredWidth: 200
-                spacing: 0
-                Controls.Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    font.bold: true
-                    text: (ctrl.project_dirty ? "•  " : "") + (ctrl.project_name || qsTr("Untitled"))
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
+    header: ColumnLayout {
+        spacing: 0
+        Controls.ToolBar {
+            Layout.fillWidth: true
+            visible: ctrl.show_toolbar
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                IconAction { action: filesAction }
+                Controls.ToolSeparator {}
+                IconAction { action: newAction }
+                IconAction { action: openAction }
+                IconAction { action: saveAction }
+                Controls.ToolSeparator {}
+                IconAction { action: undoAction }
+                IconAction { action: redoAction }
+                Controls.ToolSeparator {}
+                Controls.ToolButton {
+                    action: addAction
+                    display: mainWindow.width < 42 * Kirigami.Units.gridUnit ? Controls.AbstractButton.IconOnly : Controls.AbstractButton.TextBesideIcon
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: text + (addAction.shortcut ? " (" + addAction.shortcut + ")" : "")
                 }
+                Item { Layout.fillWidth: true }
                 Controls.Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    visible: text.length > 0
+                    visible: mainWindow.width >= 52 * Kirigami.Units.gridUnit
                     text: ctrl.autosave_status
                     font: Kirigami.Theme.smallFont
-                    opacity: 0.75
                     elide: Text.ElideRight
+                    Layout.maximumWidth: mainWindow.width / 6
                 }
-            }
-
-            RowLayout {
-                visible: ctrl.show_toolbar
-                spacing: 1
-                IconAction {
-                    text: qsTr("Files, transport and minimap")
-                    checkable: true
-                    icon.name: "sidebar-show-symbolic"
-                    checked: ctrl.show_side_panel
-                    onClicked: ctrl.set_layout_toggle("show_side_panel", checked)
-                }
-                IconAction { text: qsTr("New (Ctrl+N)"); icon.name: "document-new"; enabled: ctrl.engine_running; onClicked: dialogs.confirmAction("new", function() { ctrl.file_new(); }) }
-                IconAction { text: qsTr("Open (Ctrl+O)"); icon.name: "document-open"; enabled: ctrl.engine_running; onClicked: dialogs.confirmAction("open", function() { ctrl.file_open(); }) }
-                IconAction { text: qsTr("Save (Ctrl+S)"); icon.name: "document-save"; enabled: ctrl.engine_running; onClicked: ctrl.file_save() }
-                Controls.ToolSeparator {}
-                IconAction { text: ctrl.undo_label; icon.name: "edit-undo"; enabled: ctrl.can_undo; onClicked: ctrl.undo() }
-                IconAction { text: ctrl.redo_label; icon.name: "edit-redo"; enabled: ctrl.can_redo; onClicked: ctrl.redo() }
-                Controls.ToolSeparator {}
-            }
-
-            Repeater {
-                model: [qsTr("Rack"), qsTr("Patchbay"), qsTr("Split"), qsTr("Logs")]
-                delegate: Controls.ToolButton {
-                    required property int index
-                    required property string modelData
-                    visible: index !== 3 || ctrl.show_logs
-                    text: modelData
-                    icon.name: ["view-list-details", "network-connect", "view-split-left-right", "view-list-text"][index]
-                    display: mainWindow.width < 950 ? Controls.AbstractButton.TextOnly : Controls.AbstractButton.TextBesideIcon
-                    checkable: true
-                    autoExclusive: true
-                    checked: index === (mainWindow.logsTabActive ? 3 : ctrl.split_view ? 2 : mainWindow.currentPage)
-                    onClicked: {
-                        if (index === 3) mainWindow.currentPage = 2;
-                        else mainWindow.showWorkspace(index === 1 ? 1 : 0, index === 2);
-                    }
-                    Controls.ToolTip.visible: hovered && index < 3
-                    Controls.ToolTip.text: text + " (Alt+" + (index + 1) + ")"
-                }
-            }
-            T.Button {
-                id: addButton
-                visible: ctrl.show_toolbar
-                Layout.leftMargin: 8
-                implicitWidth: implicitContentWidth + 26
-                implicitHeight: implicitContentHeight + 14
-                hoverEnabled: true
-                contentItem: Controls.Label {
-                    text: "+  " + addButton.text
-                    color: "white"
-                    font.bold: true
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle {
-                    radius: 6
-                    color: addButton.down ? "#084f4c" : addButton.hovered ? "#0a7770" : "#08655e"
-                    opacity: addButton.enabled ? 1 : 0.45
-                    border.color: addButton.visualFocus ? Kirigami.Theme.highlightColor : "transparent"
-                    border.width: 2
-                }
-                text: qsTr("Add Plugin")
-                enabled: ctrl.engine_running
-                onClicked: addPluginDlg.openForAdd()
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: qsTr("Add Plugin (Ctrl+P)")
+                IconAction { action: ctrl.engine_running ? stopAction : startAction }
             }
         }
+        Controls.TabBar {
+            Layout.fillWidth: true
+            currentIndex: ctrl.split_view ? 2 : mainWindow.currentPage
+            Controls.TabButton { action: rackAction }
+            Controls.TabButton { action: patchAction }
+            Controls.TabButton { action: splitAction }
+        }
+        TransportBar { Layout.fillWidth: true; visible: layoutPrefs.transport; controller: ctrl }
     }
 
     // Main Content Area with Drag-and-Drop Support
@@ -439,81 +413,92 @@ Controls.ApplicationWindow {
 
         Controls.SplitView {
             anchors.fill: parent
-            orientation: Qt.Horizontal
+            orientation: Qt.Vertical
+            Controls.SplitView {
+                Controls.SplitView.fillHeight: true
+                Controls.SplitView.minimumHeight: 180
+                orientation: Qt.Horizontal
 
-            // Collapsible Left Tools Side Panel
-            SidePanel {
-                visible: ctrl.show_side_panel && (!ctrl.split_view || mainWindow.width >= 800)
-                Controls.SplitView.preferredWidth: 240
-                Controls.SplitView.minimumWidth: 190
-                Controls.SplitView.maximumWidth: Math.min(420, mainWindow.width - (ctrl.split_view ? 596 : 420))
-                controller: ctrl
-                patchbayView: patchbayView
-                onLoadFile: path => mainWindow.loadFiles([path])
-            }
+                // Collapsible Left Tools Side Panel
+                SidePanel {
+                    id: side
+                    visible: ctrl.show_side_panel
+                    Controls.SplitView.preferredWidth: 240
+                    Controls.SplitView.minimumWidth: 170
+                    Controls.SplitView.maximumWidth: Math.max(170, Math.min(420, mainWindow.width - (ctrl.split_view ? 565 : 420)))
+                    controller: ctrl
+                    onLoadFile: path => mainWindow.loadFiles([path])
+                }
 
-            Item {
-                Controls.SplitView.fillWidth: true
-                // Patchbay on the left, rack on the right.
-                Controls.SplitView {
-                    id: dualSplit
-                    anchors.fill: parent
-                    orientation: Qt.Horizontal
-                    visible: !mainWindow.logsTabActive
-                    onResizingChanged: {
-                        if (!resizing && ctrl.split_view && width > 200 && patchbayView.width > 0) {
-                            ctrl.apply_split_view_ratio(patchbayView.width / width);
+                Item {
+                    Controls.SplitView.fillWidth: true
+                    // Patchbay on the left, rack on the right.
+                    Controls.SplitView {
+                        id: dualSplit
+                        anchors.fill: parent
+                        orientation: Qt.Horizontal
+
+                        onResizingChanged: {
+                            if (!resizing && ctrl.split_view && width > 200 && patchbayView.width > 0) {
+                                ctrl.apply_split_view_ratio(patchbayView.width / width);
+                            }
                         }
-                    }
-                    handle: Rectangle {
-                        implicitWidth: 4
-                        implicitHeight: 4
-                        color: Controls.SplitHandle.pressed || Controls.SplitHandle.hovered
-                            ? Kirigami.Theme.highlightColor
-                            : Qt.alpha(Kirigami.Theme.textColor, 0.10)
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                    }
-                    PatchbayView {
-                        id: patchbayView
-                        visible: mainWindow.patchbayVisible
-                        Controls.SplitView.preferredWidth: ctrl.split_view
-                            ? Math.round(dualSplit.width * ctrl.split_view_ratio)
-                            : dualSplit.width
-                        Controls.SplitView.minimumWidth: 320
-                        Controls.SplitView.fillWidth: !ctrl.split_view
-                        controller: ctrl
-                        onOpenAddPluginAt: function(sx, sy) { addPluginDlg.openForAddAt(sx, sy); }
-                        onOpenPluginEdit: function(pid) { pluginEditWin.openForPlugin(pid); }
-                        onOpenRenamePlugin: function(pid, name) { dialogs.openRename(pid, name); }
-                        onOpenReplacePlugin: function(pid) { addPluginDlg.openForReplace(pid); }
-                    }
-                    RackView {
-                        id: rackView
-                        visible: mainWindow.rackVisible
-                        splitMode: ctrl.split_view
-                        patchbayView: patchbayView
-                        Controls.SplitView.fillWidth: true
-                        Controls.SplitView.minimumWidth: 260
-                        controller: ctrl
-                        onOpenAddPlugin: addPluginDlg.openForAdd()
-                        onOpenPluginEdit: function(pid) { pluginEditWin.openForPlugin(pid); }
-                        onOpenRenamePlugin: function(pid, name) { dialogs.openRename(pid, name); }
-                        onOpenReplacePlugin: function(pid) { addPluginDlg.openForReplace(pid); }
-                        onPluginSelected: function(pid) {
-                            if (ctrl.split_view && !mainWindow.syncGuard) {
-                                mainWindow.syncGuard = true;
-                                ctrl.sync_rack_to_patchbay(pid);
-                                patchbayView.focusSelected();
-                                mainWindow.syncGuard = false;
+                        handle: Rectangle {
+                            implicitWidth: 4
+                            implicitHeight: 4
+                            color: Controls.SplitHandle.pressed || Controls.SplitHandle.hovered
+                                ? Kirigami.Theme.highlightColor
+                                : Qt.alpha(Kirigami.Theme.textColor, 0.10)
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                        }
+                        PatchbayView {
+                            id: patchbayView
+                            showOverview: !ctrl.split_view && layoutPrefs.minimap
+                            visible: mainWindow.patchbayVisible
+                            Controls.SplitView.preferredWidth: ctrl.split_view
+                                ? Math.round(dualSplit.width * ctrl.split_view_ratio)
+                                : dualSplit.width
+                            Controls.SplitView.minimumWidth: 290
+                            Controls.SplitView.fillWidth: !ctrl.split_view
+                            controller: ctrl
+                            onOpenAddPluginAt: function(sx, sy) { addPluginDlg.openForAddAt(sx, sy); }
+                            onOpenPluginEdit: function(pid) { pluginEditWin.openForPlugin(pid); }
+                            onOpenRenamePlugin: function(pid, name) { dialogs.openRename(pid, name); }
+                            onOpenReplacePlugin: function(pid) { addPluginDlg.openForReplace(pid); }
+                        }
+                        RackView {
+                            id: rackView
+                            addShortcut: layoutPrefs.keys[0]
+                            Component.onCompleted: compactRows = layoutPrefs.compact
+                            onCompactRowsChanged: layoutPrefs.compact = compactRows
+                            visible: mainWindow.rackVisible
+                            splitMode: ctrl.split_view
+                            patchbayView: patchbayView
+                            Controls.SplitView.fillWidth: true
+                            Controls.SplitView.minimumWidth: 260
+                            controller: ctrl
+                            onOpenAddPlugin: addPluginDlg.openForAdd()
+                            onOpenPluginEdit: function(pid) { pluginEditWin.openForPlugin(pid); }
+                            onOpenRenamePlugin: function(pid, name) { dialogs.openRename(pid, name); }
+                            onOpenReplacePlugin: function(pid) { addPluginDlg.openForReplace(pid); }
+                            onPluginSelected: function(pid) {
+                                if (ctrl.split_view && !mainWindow.syncGuard) {
+                                    mainWindow.syncGuard = true;
+                                    ctrl.sync_rack_to_patchbay(pid);
+                                    patchbayView.focusSelected();
+                                    mainWindow.syncGuard = false;
+                                }
                             }
                         }
                     }
                 }
-                LogsTab {
-                    anchors.fill: parent
-                    visible: mainWindow.logsTabActive
-                    controller: ctrl
-                }
+            }
+            LogsTab {
+                visible: layoutPrefs.logs
+                Controls.SplitView.preferredHeight: 160
+                Controls.SplitView.minimumHeight: 80
+                controller: ctrl
+                onDismiss: layoutPrefs.logs = false
             }
         }
 
@@ -555,7 +540,7 @@ Controls.ApplicationWindow {
             Rectangle {
                 width: 9; height: 9; radius: 4.5
                 Layout.leftMargin: 6
-                color: ctrl.engine_running ? "#22C55E" : "#9CA3AF"
+                color: ctrl.engine_running ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
             }
             Controls.Label {
                 text: ctrl.engine_running ? qsTr("%1 running").arg(ctrl.driver_name) : qsTr("Audio stopped")
@@ -633,7 +618,7 @@ Controls.ApplicationWindow {
                 value: ctrl.dsp_load
             }
             Controls.Label {
-                Layout.preferredWidth: 34
+                Layout.minimumWidth: implicitWidth
                 Layout.rightMargin: 6
                 horizontalAlignment: Text.AlignRight
                 text: Math.round(ctrl.dsp_load) + "%"
@@ -642,7 +627,7 @@ Controls.ApplicationWindow {
     }
 
     // Secondary Windows & Dialogs
-    PluginEditWindow { id: pluginEditWin; controller: ctrl }
+    PluginEditWindow { id: pluginEditWin; controller: ctrl; onClosing: if (mainWindow.rackVisible) rackView.forceActiveFocus() }
     AddPluginDialog { id: addPluginDlg; controller: ctrl }
     SettingsDialog { id: settingsDlg; controller: ctrl }
     RuntimeDriverDialog { id: runtimeDriverDlg; controller: ctrl }

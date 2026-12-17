@@ -81,7 +81,7 @@ class FrancaSmokeRunner:
         self.env["FRANCA_INSTANCE_KEY"] = self.instance_key
         self.env["FRANCA_LIBDIR"] = str(REPO_ROOT / "bin")
         self.env["FRANCA_DATADIR"] = str(REPO_ROOT / "bin")
-        self.env.setdefault("QT_QUICK_CONTROLS_STYLE", "Fusion")
+        self.env.setdefault("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop")
 
     def msg(self, *args, check=True, parse_json=True):
         cmd = [sys.executable, str(FRANCAMSG), "--instance", self.instance_key]

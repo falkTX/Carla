@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import QtQuick
+import QtCore
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -15,7 +16,26 @@ ColumnLayout {
     property real panX: 1550
     property real panY: 1200
     property real zoom: 1.0
+    property bool showOverview: false
     property bool needsInitialFit: true
+    Settings { id: viewports; category: "Patchbay" }
+    property string viewportKey: ""
+    function saveViewport() {
+        if (viewportKey && !needsInitialFit)
+            viewports.setValue(viewportKey, Qt.vector3d(panX, panY, zoom));
+    }
+    function switchViewport() {
+        saveViewport();
+        viewportKey = controller.project_path
+            ? Qt.md5(controller.project_path) + (controller.external_patchbay ? "-system" : "-plugins") : "";
+        const saved = viewportKey ? viewports.value(viewportKey) : null;
+        needsInitialFit = !(saved && saved.z >= 0.2 && saved.z <= 3 && isFinite(saved.x) && isFinite(saved.y));
+        if (!needsInitialFit) {
+            panX = saved.x;
+            panY = saved.y;
+            zoom = saved.z;
+        } else if (visible) parseScene();
+    }
     readonly property real canvasViewportW: pbCanvas.width
     readonly property real canvasViewportH: pbCanvas.height
 
@@ -49,6 +69,13 @@ ColumnLayout {
     signal openReplacePlugin(int pluginId)
 
     spacing: 0
+    activeFocusOnTab: true
+    Keys.onEscapePressed: {
+        if (searchOpen) closeSearch();
+        dragMode = "";
+        dragSourcePort = null;
+        pbCanvas.requestPaint();
+    }
 
     function openSearch() {
         searchOpen = true;
@@ -59,6 +86,7 @@ ColumnLayout {
     }
 
     function closeSearch() {
+        root.forceActiveFocus();
         searchOpen = false;
         searchQuery = "";
         searchResults = [];
@@ -127,8 +155,14 @@ ColumnLayout {
     function parseScene() {
         try {
             sceneData = JSON.parse(controller.patchbay_json);
-            if (needsInitialFit && sceneData.boxes && sceneData.boxes.length > 0 && pbCanvas.width > 50) {
+            if (visible && needsInitialFit && sceneData.boxes && sceneData.boxes.length > 0 && pbCanvas.width > 50) {
                 zoomFit();
+                if (zoom < 0.7 && sceneData.boxes.length <= 4) {
+                    const b = sceneData.boxes.find(b => b.selected || b.title.includes("Franca")) || sceneData.boxes[0];
+                    zoom = 1.15;
+                    panX = b.rect.x + b.rect.w / 2;
+                    panY = b.rect.y + b.rect.h / 2;
+                }
                 needsInitialFit = false;
             }
             if (searchOpen) {
@@ -165,7 +199,7 @@ ColumnLayout {
     }
 
     onVisibleChanged: {
-        if (visible) parseMeters();
+        if (visible) { parseMeters(); Qt.callLater(parseScene); }
     }
 
     function screenToScene(sx, sy) {
@@ -315,12 +349,15 @@ ColumnLayout {
     }
 
     Component.onCompleted: {
+        switchViewport();
         parseScene();
         parseMeters();
     }
 
     Connections {
         target: root.controller
+        function onProject_pathChanged() { root.switchViewport(); }
+        function onExternal_patchbayChanged() { root.switchViewport(); }
         function onPatchbay_jsonChanged() { root.parseScene(); }
         function onMeters_jsonChanged() { root.parseMeters(); }
         function onShow_metersChanged() { if (root.controller.show_meters) root.parseMeters(); }
@@ -345,7 +382,6 @@ ColumnLayout {
                 checkable: true
                 checked: !root.controller.external_patchbay
                 onClicked: {
-                    root.needsInitialFit = true;
                     root.controller.switch_external_patchbay(false);
                 }
             }
@@ -355,7 +391,6 @@ ColumnLayout {
                 checkable: true
                 checked: root.controller.external_patchbay
                 onClicked: {
-                    root.needsInitialFit = true;
                     root.controller.switch_external_patchbay(true);
                 }
             }
@@ -478,17 +513,12 @@ ColumnLayout {
                 if (maxW <= 4) return;
                 ctx.textAlign = align;
                 ctx.textBaseline = "middle";
-                var tw = ctx.measureText(text).width;
-                if (tw <= maxW || tw <= 0.01) {
-                    ctx.fillText(text, x, y);
-                } else {
-                    var sx = maxW / tw;
-                    ctx.save();
-                    ctx.translate(x, y);
-                    ctx.scale(sx, 1.0);
-                    ctx.fillText(text, 0, 0);
-                    ctx.restore();
+                if (ctx.measureText(text).width > maxW) {
+                    let end = text.length;
+                    while (end && ctx.measureText(text.slice(0, end) + "…").width > maxW) --end;
+                    text = text.slice(0, end) + "…";
                 }
+                ctx.fillText(text, x, y);
             }
 
             onPaint: {
@@ -543,8 +573,8 @@ ColumnLayout {
                 var visBR = root.screenToScene(w, h);
                 var tip = 6.0;
                 var hdrH = 26.0;
-                var hdrFont = "bold 11px sans-serif";
-                var portFont = "10px sans-serif";
+                var hdrFont = "bold " + Math.min(16, Math.round(Kirigami.Units.gridUnit * 0.76)) + "px " + Kirigami.Theme.defaultFont.family;
+                var portFont = Math.min(14, Math.round(Kirigami.Units.gridUnit * 0.68)) + "px " + Kirigami.Theme.defaultFont.family;
                 var invZ = 1.0 / Math.max(0.05, z);
 
                 ctx.save();
@@ -574,7 +604,7 @@ ColumnLayout {
                     ctx.strokeRect(bx, by, bw, bh);
 
                     // Header title
-                    if (z >= 0.25) {
+                    if (z >= 0.45) {
                         var prefix = b.icon === 2 ? "◈ " : (b.icon === 3 ? "◆ " : (b.icon === 1 ? "▪ " : ""));
                         var suffix = (b.hidden_port_count && b.hidden_port_count > 0)
                             ? (" (+" + b.hidden_port_count + ")")
@@ -618,7 +648,7 @@ ColumnLayout {
                         }
                         ctx.stroke();
 
-                        if (z >= 0.28) {
+                        if (z >= 0.65) {
                             ctx.fillStyle = "#F8FAFC";
                             ctx.font = portFont;
                             drawFittedText(ctx, pi.name, px + 5.0, py + ph * 0.5, pw - tip - 8.0, "left");
@@ -659,7 +689,7 @@ ColumnLayout {
                         }
                         ctx.stroke();
 
-                        if (z >= 0.28) {
+                        if (z >= 0.65) {
                             ctx.fillStyle = "#F8FAFC";
                             ctx.font = portFont;
                             drawFittedText(ctx, po.name, pox + pow - 5.0, poy + poh * 0.5, pow - tip - 8.0, "right");
@@ -735,6 +765,7 @@ ColumnLayout {
                 hoverEnabled: true
 
                 onWheel: function(wheel) {
+                    root.forceActiveFocus();
                     var before = root.screenToScene(wheel.x, wheel.y);
                     var factor = wheel.angleDelta.y > 0 ? 1.12 : (1.0 / 1.12);
                     root.zoom = Math.max(0.2, Math.min(3.0, root.zoom * factor));
@@ -745,6 +776,7 @@ ColumnLayout {
                 }
 
                 onPressed: function(mouse) {
+                    root.forceActiveFocus();
                     var ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0;
                     var shift = (mouse.modifiers & Qt.ShiftModifier) !== 0;
                     var sp = root.screenToScene(mouse.x, mouse.y);
@@ -937,6 +969,30 @@ ColumnLayout {
                 }
             }
 
+            Minimap {
+                visible: root.showOverview && parent.width > 480 && parent.height > 300
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Kirigami.Units.largeSpacing
+                width: Math.min(210, parent.width / 4)
+                height: width * 0.6
+                sceneData: root.sceneData
+                panX: root.panX
+                panY: root.panY
+                zoom: root.zoom
+                viewportW: parent.width
+                viewportH: parent.height
+                onPanRequested: (x, y) => { root.panX = x; root.panY = y; }
+            }
+            Controls.Label {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.dragMode === "port" || root.dragMode === "knife"
+                text: root.dragMode === "port" ? qsTr("Drag to connect · Esc to cancel") : qsTr("Cut cables · Esc to cancel")
+                padding: Kirigami.Units.smallSpacing
+                background: Rectangle { color: Kirigami.Theme.backgroundColor }
+            }
+
             // Floating Quick Node Search Overlay (Ctrl+F)
             Rectangle {
                 id: searchOverlay
@@ -964,12 +1020,13 @@ ColumnLayout {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 4
-                        Controls.TextField {
+                        Kirigami.SearchField {
+                            focusSequences: []
                             id: nodeSearchField
                             Layout.fillWidth: true
                             placeholderText: qsTr("Find node or port…")
                             text: root.searchQuery
-                            onTextEdited: {
+                            onTextChanged: {
                                 root.searchQuery = text;
                                 root.updateSearchResults();
                                 if (root.searchSelectedIdx >= 0) {
