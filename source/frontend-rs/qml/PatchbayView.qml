@@ -1021,8 +1021,9 @@ ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 4
                         Kirigami.SearchField {
-                            focusSequences: []
                             id: nodeSearchField
+                            focusSequence: ""
+                            Component.onCompleted: if ("focusSequences" in nodeSearchField) nodeSearchField.focusSequences = []
                             Layout.fillWidth: true
                             placeholderText: qsTr("Find node or port…")
                             text: root.searchQuery

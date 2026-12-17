@@ -456,8 +456,9 @@ Controls.ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Kirigami.SearchField {
-                        focusSequences: []
                         id: filterField
+                        focusSequence: ""
+                        Component.onCompleted: if ("focusSequences" in filterField) filterField.focusSequences = []
                         Layout.fillWidth: true
                         placeholderText: qsTr("Filter parameters…")
                         text: win.paramFilter

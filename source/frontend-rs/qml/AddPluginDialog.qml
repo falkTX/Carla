@@ -133,7 +133,8 @@ Controls.ApplicationWindow {
             Kirigami.SearchField {
                 id: search
                 autoAccept: false
-                focusSequences: []
+                focusSequence: ""
+                Component.onCompleted: if ("focusSequences" in search) search.focusSequences = []
                 Layout.fillWidth: true
                 Layout.minimumWidth: 80
                 placeholderText: qsTr("Search plugins…")

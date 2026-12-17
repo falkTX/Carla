@@ -250,7 +250,8 @@ Rectangle {
             Kirigami.SearchField {
                 id: search
                 autoAccept: false
-                focusSequences: []
+                focusSequence: ""
+                Component.onCompleted: if ("focusSequences" in search) search.focusSequences = []
                 visible: (root.finding || !root.compactMode || !root.splitMode) && root.rackItems.length > 0
                 Layout.preferredWidth: 210
                 Layout.minimumWidth: 80

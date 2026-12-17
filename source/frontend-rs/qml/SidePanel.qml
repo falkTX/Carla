@@ -114,8 +114,9 @@ Controls.Pane {
             }
         }
         Kirigami.SearchField {
-            focusSequences: []
             id: filter
+            focusSequence: ""
+            Component.onCompleted: if ("focusSequences" in filter) filter.focusSequences = []
             Layout.fillWidth: true
             Layout.minimumWidth: 40
             placeholderText: qsTr("Filter files…")
