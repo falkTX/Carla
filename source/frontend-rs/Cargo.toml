@@ -1,6 +1,6 @@
 [package]
 name = "franca-ui"
-version = "2.7.0"
+version = "2.7.1"
 edition = "2024"
 license = "GPL-2.0-or-later"
 description = "Native Rust + KDE Kirigami/Qt6 desktop GUI for Franca audio plugin host"

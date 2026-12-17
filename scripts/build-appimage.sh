@@ -14,7 +14,7 @@ cd "$REPO_ROOT"
 ARCH="${ARCH:-$(uname -m)}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 VERSION="${VERSION:-$(sed -n 's/^VERSION[[:space:]]*:=[[:space:]]*//p' Makefile | head -n1)}"
-[ -n "$VERSION" ] || VERSION="2.7.0"
+[ -n "$VERSION" ] || VERSION="2.7.1"
 OUTPUT_DIR="${OUTPUT_DIR:-$REPO_ROOT/dist}"
 NO_BUILD=0
 
@@ -104,15 +104,17 @@ NO_STRIP=1 PATH="$TOOLS_DIR:$PATH" "$LINUXDEPLOY" \
     --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/franca.png" \
     --plugin qt
 
-# Ensure KDE Kirigami QML module is bundled even if qmlimportscanner missed transitive KF6 imports
+# Ensure KDE Kirigami, KQuickControls, desktop style, and Qt6 QML modules are bundled even if qmlimportscanner missed transitive imports
 for sys_qml in /usr/lib/x86_64-linux-gnu/qt6/qml /usr/lib64/qt6/qml /usr/lib/qt6/qml; do
     if [ -d "$sys_qml/org/kde/kirigami" ]; then
-        mkdir -p "$APPDIR/usr/qml/org/kde"
-        if [ ! -d "$APPDIR/usr/qml/org/kde/kirigami" ]; then
-            cp -a "$sys_qml/org/kde/kirigami" "$APPDIR/usr/qml/org/kde/"
-        fi
-        # Bundle shared libraries needed by Kirigami QML plugins
-        find "$APPDIR/usr/qml/org/kde/kirigami" -name '*.so' -print0 | while IFS= read -r -d '' qso; do
+        for qmod in org/kde/kirigami org/kde/kquickcontrols org/kde/desktop QtCore Qt/labs/qmlmodels; do
+            if [ -d "$sys_qml/$qmod" ] && [ ! -d "$APPDIR/usr/qml/$qmod" ]; then
+                mkdir -p "$APPDIR/usr/qml/$(dirname "$qmod")"
+                cp -a "$sys_qml/$qmod" "$APPDIR/usr/qml/$(dirname "$qmod")/"
+            fi
+        done
+        # Bundle shared libraries needed by bundled QML plugins
+        find "$APPDIR/usr/qml" -name '*.so' -print0 | while IFS= read -r -d '' qso; do
             ldd "$qso" 2>/dev/null | awk '/=> \// {print $3}' | while IFS= read -r dep; do
                 base="$(basename "$dep")"
                 case "$base" in
