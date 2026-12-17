@@ -223,14 +223,19 @@ class QmlRuntimeRegressionTests(unittest.TestCase):
             env["QT_QPA_PLATFORM"] = "offscreen"
             env["QT_FORCE_STDERR_LOGGING"] = "1"
             env.setdefault("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop")
-            proc = subprocess.run(
-                [self.qml_bin, str(script)],
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=20,
-            )
+            try:
+                proc = subprocess.run(
+                    [self.qml_bin, str(script)],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=20,
+                )
+            except subprocess.TimeoutExpired as exc:
+                out = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
+                err = (exc.stderr or "") if isinstance(exc.stderr, str) else (exc.stderr or b"").decode(errors="replace")
+                self.fail(f"qml6 timed out after 20s:\n{out}\n{err}")
             combined = proc.stdout + "\n" + proc.stderr
             self.assertEqual(proc.returncode, 0, f"qml6 exited {proc.returncode}:\n{combined}")
             self.assertNotIn("FAIL:", combined, combined)
@@ -398,7 +403,7 @@ Item {{
     Timer {{
         id: checkTimer; interval: 80; repeat: false
         onTriggered: {{
-            var lv = findChild(editWin.contentItem, function(it) {{ return it.toString().indexOf("ListView") >= 0; }});
+            var lv = findChild(editWin.contentItem, function(it) {{ return it.toString().indexOf("ListView") >= 0 && it.section && it.section.property === "group_name"; }});
             if (!lv) {{ console.log("FAIL: missing ListView"); Qt.quit(); return; }}
             var row0 = lv.itemAtIndex(0), row1 = lv.itemAtIndex(1), row2 = lv.itemAtIndex(2), row3 = lv.itemAtIndex(3);
             if (!row0 || !row1 || !row2 || !row3) {{ console.log("FAIL: missing rows"); Qt.quit(); return; }}
