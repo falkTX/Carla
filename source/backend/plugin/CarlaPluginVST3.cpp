@@ -1623,7 +1623,8 @@ public:
 
         if (v3_cpp_obj(fV3.component)->set_state(fV3.component, v3stream) == V3_OK)
         {
-            v3_cpp_obj(fV3.controller)->set_state(fV3.controller, v3stream);
+            stream.cursor = 0;
+            v3_cpp_obj(fV3.controller)->set_component_state(fV3.controller, v3stream);
             pData->updateParameterValues(this, true, true, false);
         }
 
