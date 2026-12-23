@@ -38,10 +38,15 @@ CARLA_BACKEND_START_NAMESPACE
 
 // --------------------------------------------------------------------------------------------------------------------
 
+static constexpr uint32_t kClapMidiInputDialects = CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
+
 struct ClapEventData {
     uint16_t clapPortIndex;
     uint32_t supportedDialects;
     CarlaEngineEventPort* port;
+    // Per-block cursors for the input event merge. Allocated at reload.
+    uint32_t nextEventIndex;
+    uint32_t eventCount;
 };
 
 struct CarlaPluginClapEventData {
@@ -68,7 +73,7 @@ struct CarlaPluginClapEventData {
         CARLA_SAFE_ASSERT_RETURN(defaultPort == nullptr,);
         CARLA_SAFE_ASSERT_RETURN(newCount > 0,);
 
-        portData  = new ClapEventData[newCount];
+        portData  = new ClapEventData[newCount]();
         portCount = newCount;
 
         defaultPort = nullptr;
@@ -107,6 +112,61 @@ struct CarlaPluginClapEventData {
     }
 
     CARLA_DECLARE_NON_COPYABLE(CarlaPluginClapEventData)
+};
+
+// Merge the generic control port and the dedicated note ports in sample order.
+// Ties retain source order (generic first, then declared note-port order).
+// No audio-thread allocation, copying of event payloads or locking.
+struct ClapInputEventMerge {
+    CarlaEngineEventPort* const mainPort;
+    const uint32_t mainCount;
+    uint32_t mainIndex;
+    ClapEventData* const ports;
+    const uint32_t portCount;
+
+    ClapInputEventMerge(CarlaEngineEventPort* const main,
+                        ClapEventData* const data, const uint32_t count) noexcept
+        : mainPort(main),
+          mainCount(main != nullptr ? main->getEventCount() : 0),
+          mainIndex(0),
+          ports(data),
+          portCount(count > 1 ? count : 0)
+    {
+        for (uint32_t i=0; i<portCount; ++i)
+        {
+            ports[i].nextEventIndex = 0;
+            ports[i].eventCount = ports[i].port != nullptr && ports[i].port != main
+                                ? ports[i].port->getEventCount() : 0;
+        }
+    }
+
+    EngineEvent* next(ClapEventData*& source) noexcept
+    {
+        source = nullptr;
+        bool found = mainIndex < mainCount;
+        uint32_t time = found ? mainPort->getEvent(mainIndex).time : 0;
+
+        for (uint32_t i=0; i<portCount; ++i)
+        {
+            ClapEventData& candidate(ports[i]);
+            if (candidate.nextEventIndex >= candidate.eventCount)
+                continue;
+
+            const uint32_t t = candidate.port->getEvent(candidate.nextEventIndex).time;
+            if (!found || t < time)
+            {
+                source = &candidate;
+                time = t;
+                found = true;
+            }
+        }
+
+        if (!found)
+            return nullptr;
+
+        return source != nullptr ? &source->port->getEvent(source->nextEventIndex++)
+                                 : &mainPort->getEvent(mainIndex++);
+    }
 };
 
 #ifdef _POSIX_VERSION
@@ -460,7 +520,11 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
         {
             static_assert(kPluginMaxMidiEvents > MAX_MIDI_NOTE, "Enough space for input events");
 
-            numEventsAllocated = paramCount * 2 + kPluginMaxMidiEvents * std::max(1u, portCount);
+            // Include the generic port in multi-port mode and reserve space for
+            // reset messages, in addition to the existing per-port budget.
+            const uint32_t streams = std::max(1u, portCount) + (portCount > 1 ? 1u : 0u);
+            numEventsAllocated = paramCount * 2 + kPluginMaxMidiEvents * streams
+                               + MAX_MIDI_NOTE * portCount;
             events = new Event[numEventsAllocated];
             updatedParams = new ScheduledParameterUpdate[paramCount];
         }
@@ -574,12 +638,12 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
     }
 
     void addSimpleNoteEvent(const bool isLive, const int16_t port, const uint32_t frameOffset,
-                            const uint8_t channel, const uint8_t key, const uint8_t velocity)
+                            const uint8_t channel, const uint8_t key, const uint8_t velocity, const bool isNoteOn)
     {
         if (numEventsUsed == numEventsAllocated)
             return;
 
-        const uint16_t eventType = velocity > 0 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
+        const uint16_t eventType = isNoteOn ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
 
         events[numEventsUsed++].note = {
             { sizeof(clap_event_note_t), frameOffset, 0, eventType, isLive ? (uint32_t)CLAP_EVENT_IS_LIVE : 0u },
@@ -588,6 +652,17 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
             channel,
             key,
             static_cast<double>(velocity) / 127.0
+        };
+    }
+
+    void addNoteChoke(const int16_t port) noexcept
+    {
+        if (numEventsUsed == numEventsAllocated)
+            return;
+
+        events[numEventsUsed++].note = {
+            { sizeof(clap_event_note_t), 0, 0, CLAP_EVENT_NOTE_CHOKE, 0 },
+            -1, port, -1, -1, 0.0
         };
     }
 
@@ -874,7 +949,7 @@ public:
 
         for (uint32_t i=0; i<fInputEvents.portCount; ++i)
         {
-            if (fInputEvents.portData[i].supportedDialects & CLAP_NOTE_DIALECT_MIDI)
+            if (fInputEvents.portData[i].supportedDialects & kClapMidiInputDialects)
             {
                 options |= PLUGIN_OPTION_SEND_CONTROL_CHANGES;
                 options |= PLUGIN_OPTION_SEND_CHANNEL_PRESSURE;
@@ -1489,7 +1564,7 @@ public:
             clap_note_port_info_t portInfo = {};
             CARLA_SAFE_ASSERT_BREAK(notePortsExt->get(fPlugin, i, true, &portInfo));
 
-            if (portInfo.supported_dialects & (CLAP_NOTE_DIALECT_CLAP|CLAP_NOTE_DIALECT_MIDI))
+            if (portInfo.supported_dialects & (CLAP_NOTE_DIALECT_CLAP|kClapMidiInputDialects))
                 ++mIns;
         }
 
@@ -1602,7 +1677,7 @@ public:
             clap_note_port_info_t portInfo = {};
             CARLA_SAFE_ASSERT_BREAK(notePortsExt->get(fPlugin, i, true, &portInfo));
 
-            if ((portInfo.supported_dialects & (CLAP_NOTE_DIALECT_CLAP|CLAP_NOTE_DIALECT_MIDI)) == 0x0)
+            if ((portInfo.supported_dialects & (CLAP_NOTE_DIALECT_CLAP|kClapMidiInputDialects)) == 0x0)
                 continue;
 
             CARLA_SAFE_ASSERT_UINT2_BREAK(j < mIns, j, mIns);
@@ -1958,35 +2033,31 @@ public:
 
         if (pData->needsReset)
         {
-            // TODO alternative if plugin does not support CLAP_NOTE_DIALECT_MIDI
-
             if (pData->options & PLUGIN_OPTION_SEND_ALL_SOUND_OFF)
             {
                 for (uint32_t p=0; p<fInputEvents.portCount; ++p)
                 {
                     const uint16_t port = fInputEvents.portData[p].clapPortIndex;
 
-                    for (uint8_t i=0, k=fInputEvents.numEventsUsed; i < MAX_MIDI_CHANNELS; ++i)
+                    if (fInputEvents.portData[p].supportedDialects & kClapMidiInputDialects)
                     {
-                        fInputEvents.events[k + i].midi = {
-                            { sizeof(clap_event_midi_t), 0, 0, CLAP_EVENT_MIDI, 0 },
-                            port,
+                        // Retain original all-notes-off then all-sound-off ordering.
+                        const uint8_t resetControllers[] = { MIDI_CONTROL_ALL_NOTES_OFF, MIDI_CONTROL_ALL_SOUND_OFF };
+                        for (const uint8_t ctrl : resetControllers)
+                        {
+                            for (uint8_t i=0; i<MAX_MIDI_CHANNELS; ++i)
                             {
-                                uint8_t(MIDI_STATUS_CONTROL_CHANGE | (i & MIDI_CHANNEL_BIT)),
-                                MIDI_CONTROL_ALL_NOTES_OFF, 0
+                                const uint8_t data[3] = {
+                                    uint8_t(MIDI_STATUS_CONTROL_CHANGE | (i & MIDI_CHANNEL_BIT)), ctrl, 0
+                                };
+                                fInputEvents.addSimpleMidiEvent(false, port, 0, data);
                             }
-                        };
-                        fInputEvents.events[k + MAX_MIDI_CHANNELS + i].midi = {
-                            { sizeof(clap_event_midi_t), 0, 0, CLAP_EVENT_MIDI, 0 },
-                            port,
-                            {
-                                uint8_t(MIDI_STATUS_CONTROL_CHANGE | (i & MIDI_CHANNEL_BIT)),
-                                MIDI_CONTROL_ALL_SOUND_OFF, 0
-                            }
-                        };
+                        }
                     }
-
-                    fInputEvents.numEventsUsed += MAX_MIDI_CHANNELS * 2;
+                    else
+                    {
+                        fInputEvents.addNoteChoke(port);
+                    }
                 }
             }
             else if (pData->ctrlChannel >= 0 && pData->ctrlChannel < MAX_MIDI_CHANNELS)
@@ -1995,19 +2066,17 @@ public:
                 {
                     const uint16_t port = fInputEvents.portData[p].clapPortIndex;
 
-                    for (uint8_t i=0, k=fInputEvents.numEventsUsed; i < MAX_MIDI_NOTE; ++i)
+                    for (uint32_t i=0; i<MAX_MIDI_NOTE; ++i)
                     {
-                        fInputEvents.events[k + i].midi = {
-                            { sizeof(clap_event_midi_t), 0, 0, CLAP_EVENT_MIDI, 0 },
-                            port,
-                            {
-                                uint8_t(MIDI_STATUS_NOTE_OFF | (pData->ctrlChannel & MIDI_CHANNEL_BIT)),
-                                i, 0
-                            }
+                        const uint8_t data[3] = {
+                            uint8_t(MIDI_STATUS_NOTE_OFF | (pData->ctrlChannel & MIDI_CHANNEL_BIT)), uint8_t(i), 0
                         };
-                    }
 
-                    fInputEvents.numEventsUsed += MAX_MIDI_NOTE;
+                        if (fInputEvents.portData[p].supportedDialects & kClapMidiInputDialects)
+                            fInputEvents.addSimpleMidiEvent(false, port, 0, data);
+                        else
+                            fInputEvents.addSimpleNoteEvent(false, port, 0, pData->ctrlChannel, uint8_t(i), 0, false);
+                    }
                 }
             }
 
@@ -2082,9 +2151,9 @@ public:
         }
 
         // --------------------------------------------------------------------------------------------------------
-        // Event Input (main port)
+        // Event input (generic control port and dedicated MIDI ports)
 
-        if (pData->event.portIn != nullptr)
+        if (pData->event.portIn != nullptr || fInputEvents.portCount > 1)
         {
             // ----------------------------------------------------------------------------------------------------
             // MIDI Input (External)
@@ -2107,7 +2176,7 @@ public:
 
                         CARLA_SAFE_ASSERT_CONTINUE(note.channel >= 0 && note.channel < MAX_MIDI_CHANNELS);
 
-                        if (fInputEvents.portData[0].supportedDialects & CLAP_NOTE_DIALECT_MIDI)
+                        if (fInputEvents.portData[0].supportedDialects & kClapMidiInputDialects)
                         {
                             const uint8_t data[3] = {
                                 uint8_t((note.velo > 0 ? MIDI_STATUS_NOTE_ON : MIDI_STATUS_NOTE_OFF) | (note.channel & MIDI_CHANNEL_BIT)),
@@ -2118,7 +2187,7 @@ public:
                         }
                         else
                         {
-                            fInputEvents.addSimpleNoteEvent(true, -1, 0, note.channel, note.note, note.velo);
+                            fInputEvents.addSimpleNoteEvent(true, p, 0, note.channel, note.note, note.velo, note.velo > 0);
                         }
                     }
                 }
@@ -2142,15 +2211,23 @@ public:
                 nextBankId = 0;
 
 #ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
-            if (cvIn != nullptr && pData->event.cvSourcePorts != nullptr)
+            if (cvIn != nullptr && pData->event.portIn != nullptr && pData->event.cvSourcePorts != nullptr)
                 pData->event.cvSourcePorts->initPortBuffers(cvIn + pData->cvIn.count, frames, true, pData->event.portIn);
 #endif
 
-            const uint32_t numSysEvents = pData->event.portIn->getEventCount();
+            ClapInputEventMerge merged(pData->event.portIn, fInputEvents.portData, fInputEvents.portCount);
+            ClapEventData* source = nullptr;
 
-            for (uint32_t i=0; i < numSysEvents; ++i)
+            while (EngineEvent* const next = merged.next(source))
             {
-                EngineEvent& event(pData->event.portIn->getEvent(i));
+                EngineEvent& event(*next);
+                const bool isMainEvent = source == nullptr;
+                // Control events have no MIDI port field. The source port is
+                // authoritative; the generic control input targets the first port.
+                const ClapEventData* const controlPort = source != nullptr ? source
+                    : fInputEvents.portCount != 0 ? &fInputEvents.portData[0] : nullptr;
+                const bool controlAcceptsMidi = controlPort != nullptr
+                    && (controlPort->supportedDialects & kClapMidiInputDialects) != 0;
 
                 uint32_t eventTime = event.time;
                 CARLA_SAFE_ASSERT_UINT2_CONTINUE(eventTime < frames, eventTime, frames);
@@ -2172,6 +2249,11 @@ public:
                 case kEngineEventTypeControl: {
                     EngineControlEvent& ctrlEvent(event.ctrl);
 
+#ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
+                    if (!isMainEvent && event.channel == kEngineEventNonMidiChannel)
+                        continue;
+#endif
+
                     switch (ctrlEvent.type)
                     {
                     case kEngineControlEventTypeNull:
@@ -2189,12 +2271,12 @@ public:
 
                             ctrlEvent.handled = true;
                             value = pData->param.getFinalUnnormalizedValue(k, ctrlEvent.normalizedValue);
-                            setParameterValueRT(k, value, event.time, true);
+                            setParameterValueRT(k, value, eventTime, true);
                             continue;
                         }
 
                         // Control backend stuff
-                        if (event.channel == pData->ctrlChannel)
+                        if (isMainEvent && event.channel == pData->ctrlChannel)
                         {
                             if (MIDI_IS_CONTROL_BREATH_CONTROLLER(ctrlEvent.param) && (pData->hints & PLUGIN_CAN_DRYWET) != 0)
                             {
@@ -2237,7 +2319,7 @@ public:
 #endif
                         // Control plugin parameters
                         uint32_t k;
-                        for (k=0; k < pData->param.count; ++k)
+                        for (k=0; isMainEvent && k < pData->param.count; ++k)
                         {
                             if (pData->param.data[k].midiChannel != event.channel)
                                 continue;
@@ -2250,45 +2332,45 @@ public:
 
                             ctrlEvent.handled = true;
                             value = pData->param.getFinalUnnormalizedValue(k, ctrlEvent.normalizedValue);
-                            setParameterValueRT(k, value, event.time, true);
+                            setParameterValueRT(k, value, eventTime, true);
                         }
 
-                        if ((pData->options & PLUGIN_OPTION_SEND_CONTROL_CHANGES) != 0 && ctrlEvent.param < MAX_MIDI_VALUE)
+                        if (controlAcceptsMidi && (pData->options & PLUGIN_OPTION_SEND_CONTROL_CHANGES) != 0 && ctrlEvent.param < MAX_MIDI_VALUE)
                         {
                             uint8_t midiData[3];
                             midiData[0] = uint8_t(MIDI_STATUS_CONTROL_CHANGE | (event.channel & MIDI_CHANNEL_BIT));
                             midiData[1] = uint8_t(ctrlEvent.param);
                             midiData[2] = uint8_t(ctrlEvent.normalizedValue*127.0f + 0.5f);
 
-                            fInputEvents.addSimpleMidiEvent(true, 0, eventTime, midiData);
+                            fInputEvents.addSimpleMidiEvent(true, controlPort->clapPortIndex, eventTime, midiData);
                         }
 
 #ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
-                        if (! ctrlEvent.handled)
+                        if (isMainEvent && ! ctrlEvent.handled)
                             checkForMidiLearn(event);
 #endif
                         break;
                     } // case kEngineControlEventTypeParameter
 
                     case kEngineControlEventTypeMidiBank:
-                        if (pData->options & PLUGIN_OPTION_MAP_PROGRAM_CHANGES)
+                        if (isMainEvent && (pData->options & PLUGIN_OPTION_MAP_PROGRAM_CHANGES))
                         {
                             if (event.channel == pData->ctrlChannel)
                                 nextBankId = ctrlEvent.param;
                         }
-                        else if (pData->options & PLUGIN_OPTION_SEND_PROGRAM_CHANGES)
+                        else if (controlAcceptsMidi && (pData->options & PLUGIN_OPTION_SEND_PROGRAM_CHANGES))
                         {
                             uint8_t midiData[3];
                             midiData[0] = uint8_t(MIDI_STATUS_CONTROL_CHANGE | (event.channel & MIDI_CHANNEL_BIT));
                             midiData[1] = MIDI_CONTROL_BANK_SELECT;
                             midiData[2] = uint8_t(ctrlEvent.param);
 
-                            fInputEvents.addSimpleMidiEvent(true, 0, eventTime, midiData);
+                            fInputEvents.addSimpleMidiEvent(true, controlPort->clapPortIndex, eventTime, midiData);
                         }
                         break;
 
                     case kEngineControlEventTypeMidiProgram:
-                        if (pData->options & PLUGIN_OPTION_MAP_PROGRAM_CHANGES)
+                        if (isMainEvent && (pData->options & PLUGIN_OPTION_MAP_PROGRAM_CHANGES))
                         {
                             if (event.channel == pData->ctrlChannel)
                             {
@@ -2304,34 +2386,34 @@ public:
                                 }
                             }
                         }
-                        else if (pData->options & PLUGIN_OPTION_SEND_PROGRAM_CHANGES)
+                        else if (controlAcceptsMidi && (pData->options & PLUGIN_OPTION_SEND_PROGRAM_CHANGES))
                         {
                             uint8_t midiData[3];
                             midiData[0] = uint8_t(MIDI_STATUS_PROGRAM_CHANGE | (event.channel & MIDI_CHANNEL_BIT));
                             midiData[1] = uint8_t(ctrlEvent.param);
                             midiData[2] = 0;
 
-                            fInputEvents.addSimpleMidiEvent(true, 0, eventTime, midiData);
+                            fInputEvents.addSimpleMidiEvent(true, controlPort->clapPortIndex, eventTime, midiData);
                         }
                         break;
 
                     case kEngineControlEventTypeAllSoundOff:
-                        if (pData->options & PLUGIN_OPTION_SEND_ALL_SOUND_OFF)
+                        if (controlAcceptsMidi && (pData->options & PLUGIN_OPTION_SEND_ALL_SOUND_OFF))
                         {
                             uint8_t midiData[3];
                             midiData[0] = uint8_t(MIDI_STATUS_CONTROL_CHANGE | (event.channel & MIDI_CHANNEL_BIT));
                             midiData[1] = MIDI_CONTROL_ALL_SOUND_OFF;
                             midiData[2] = 0;
 
-                            fInputEvents.addSimpleMidiEvent(true, 0, eventTime, midiData);
+                            fInputEvents.addSimpleMidiEvent(true, controlPort->clapPortIndex, eventTime, midiData);
                         }
                         break;
 
                     case kEngineControlEventTypeAllNotesOff:
-                        if (pData->options & PLUGIN_OPTION_SEND_ALL_SOUND_OFF)
+                        if (controlAcceptsMidi && (pData->options & PLUGIN_OPTION_SEND_ALL_SOUND_OFF))
                         {
 #ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
-                            if (event.channel == pData->ctrlChannel && ! allNotesOffSent)
+                            if (isMainEvent && event.channel == pData->ctrlChannel && ! allNotesOffSent)
                             {
                                 allNotesOffSent = true;
                                 postponeRtAllNotesOff();
@@ -2343,7 +2425,7 @@ public:
                             midiData[1] = MIDI_CONTROL_ALL_NOTES_OFF;
                             midiData[2] = 0;
 
-                            fInputEvents.addSimpleMidiEvent(true, 0, eventTime, midiData);
+                            fInputEvents.addSimpleMidiEvent(true, controlPort->clapPortIndex, eventTime, midiData);
                         }
                         break;
                     } // switch (ctrlEvent.type)
@@ -2353,27 +2435,34 @@ public:
                 case kEngineEventTypeMidi: {
                     const EngineMidiEvent& midiEvent(event.midi);
 
-                    if (midiEvent.size > 3)
+                    if (midiEvent.size == 0 || midiEvent.size > 3)
                         continue;
 
-                    CARLA_SAFE_ASSERT_BREAK(midiEvent.port < fInputEvents.portCount);
+                    // Dedicated buffers may carry port=0 in the EngineMidiEvent.
+                    // Use the buffer identity, not that payload field, for them.
+                    if (source == nullptr)
+                        CARLA_SAFE_ASSERT_CONTINUE(midiEvent.port < fInputEvents.portCount);
 
+                    const ClapEventData& midiPort = source != nullptr ? *source
+                        : fInputEvents.portData[midiEvent.port];
+                    const uint16_t clapPortIndex = midiPort.clapPortIndex;
                     const uint8_t status = uint8_t(MIDI_GET_STATUS_FROM_DATA(midiEvent.data));
 
                     if (status == MIDI_STATUS_NOTE_OFF || status == MIDI_STATUS_NOTE_ON)
                     {
-                        if (pData->options & PLUGIN_OPTION_SKIP_SENDING_NOTES)
+                        if (midiEvent.size < 3 || (pData->options & PLUGIN_OPTION_SKIP_SENDING_NOTES))
                             continue;
 
-                        // plugin does not support MIDI, send a simple note instead
-                        if ((fInputEvents.portData[midiEvent.port].supportedDialects & CLAP_NOTE_DIALECT_MIDI) == 0x0)
+                        // Use native CLAP notes only when the port cannot receive MIDI 1/MPE.
+                        if ((midiPort.supportedDialects & kClapMidiInputDialects) == 0)
                         {
-                            fInputEvents.addSimpleNoteEvent(true, midiEvent.port, event.time,
-                                                            event.channel, midiEvent.data[1], midiEvent.data[2]);
+                            const bool isNoteOn = status == MIDI_STATUS_NOTE_ON && midiEvent.data[2] != 0;
+                            fInputEvents.addSimpleNoteEvent(true, clapPortIndex, eventTime,
+                                                            event.channel, midiEvent.data[1], midiEvent.data[2], isNoteOn);
                         }
                     }
 
-                    if (fInputEvents.portData[midiEvent.port].supportedDialects & CLAP_NOTE_DIALECT_MIDI)
+                    if (midiPort.supportedDialects & kClapMidiInputDialects)
                     {
                         if (status == MIDI_STATUS_CHANNEL_PRESSURE && (pData->options & PLUGIN_OPTION_SEND_CHANNEL_PRESSURE) == 0)
                             continue;
@@ -2397,7 +2486,7 @@ public:
                             break;
                         }
 
-                        fInputEvents.addSimpleMidiEvent(true, midiEvent.port, eventTime, midiData);
+                        fInputEvents.addSimpleMidiEvent(true, clapPortIndex, eventTime, midiData);
                     }
 
                     switch (status)
@@ -2419,15 +2508,7 @@ public:
 
             pData->postRtEvents.trySplice();
 
-        } // End of Event Input (main port)
-
-        // --------------------------------------------------------------------------------------------------------
-        // Event input (multi MIDI port)
-
-        if (fInputEvents.portCount > 1)
-        {
-            // TODO
-        }
+        } // End of merged event input
 
         // --------------------------------------------------------------------------------------------------------
         // Plugin processing
@@ -3193,7 +3274,7 @@ public:
                 clap_note_port_info_t portInfo = {};
                 CARLA_SAFE_ASSERT_BREAK(notePortsExt->get(fPlugin, i, true, &portInfo));
 
-                if (portInfo.supported_dialects & CLAP_NOTE_DIALECT_MIDI)
+                if (portInfo.supported_dialects & kClapMidiInputDialects)
                 {
                     if (isPluginOptionEnabled(options, PLUGIN_OPTION_SEND_CONTROL_CHANGES))
                         pData->options |= PLUGIN_OPTION_SEND_CONTROL_CHANGES;
