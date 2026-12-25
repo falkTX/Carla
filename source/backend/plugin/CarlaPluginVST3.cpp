@@ -1294,7 +1294,7 @@ public:
 
     uint32_t getLatencyInFrames() const noexcept override
     {
-        return fLastKnownLatency;
+        return fLastKnownLatency.load();
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -1385,7 +1385,7 @@ public:
         uint options = 0x0;
 
         // can't disable fixed buffers if using latency
-        if (fLastKnownLatency == 0)
+        if (fLastKnownLatency.load() == 0)
             options |= PLUGIN_OPTION_FIXED_BUFFERS;
 
         /* TODO
@@ -1604,6 +1604,9 @@ public:
         {
             v3_cpp_obj(fV3.controller)->set_state(fV3.controller, v3stream);
             pData->updateParameterValues(this, true, true, false);
+
+            if (fV3.processor != nullptr)
+                fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
         }
 
         runIdleCallbacksAsNeeded(false);
@@ -1833,13 +1836,14 @@ public:
 
     void runIdleCallbacksAsNeeded(const bool isIdleCallback)
     {
-        int32_t flags = fRestartFlags;
-
         if (isIdleCallback)
         {
+            if (const int32_t flags = fRestartFlags.exchange(0))
+            {
+                if ((flags & V3_RESTART_LATENCY_CHANGED) != 0 && fV3.processor != nullptr)
+                    fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
+            }
         }
-
-        fRestartFlags = flags;
 
       #ifdef V3_VIEW_PLATFORM_TYPE_NATIVE
        #ifdef _POSIX_VERSION
@@ -2342,15 +2346,6 @@ public:
         if (numEventOutputBuses > 0)
             pData->extraHints |= PLUGIN_EXTRA_HINT_HAS_MIDI_OUT;
 
-        // check initial latency
-        if ((fLastKnownLatency = v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor)) != 0)
-        {
-            pData->client->setLatency(fLastKnownLatency);
-#ifndef BUILD_BRIDGE
-            pData->latency.recreateBuffers(std::max(aIns+cvIns, aOuts+cvOuts), fLastKnownLatency);
-#endif
-        }
-
         // initial audio setup
         v3_process_setup setup = {
             pData->engine->isOffline() ? V3_OFFLINE : V3_REALTIME,
@@ -2396,6 +2391,18 @@ public:
         else
             runIdleCallbacksAsNeeded(false);
 
+        // check initial latency
+        const uint32_t latency = v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor);
+        fLastKnownLatency.store(latency);
+        pData->client->setLatency(latency);
+#ifndef BUILD_BRIDGE
+        const uint32_t maxChannels = std::max(aIns+cvIns, aOuts+cvOuts);
+        if (maxChannels > 0 || latency != 0)
+            pData->latency.recreateBuffers(maxChannels, latency);
+#else
+        pData->latency.frames = latency;
+#endif
+
         carla_debug("CarlaPluginVST3::reload() - end");
     }
 
@@ -2414,6 +2421,10 @@ public:
         try {
             v3_cpp_obj(fV3.processor)->set_processing(fV3.processor, true);
         } CARLA_SAFE_EXCEPTION("set_processing on");
+
+        try {
+            fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
+        } CARLA_SAFE_EXCEPTION("get_latency_samples");
 
         fFirstActive = true;
         runIdleCallbacksAsNeeded(false);
@@ -3352,6 +3363,8 @@ public:
 
         if (pData->active)
             activate();
+        else
+            fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
 
         CarlaPlugin::bufferSizeChanged(newBufferSize);
     }
@@ -3374,6 +3387,8 @@ public:
 
         if (pData->active)
             activate();
+        else
+            fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
     }
 
     void offlineModeChanged(const bool isOffline) override
@@ -3393,6 +3408,8 @@ public:
 
         if (pData->active)
             activate();
+        else
+            fLastKnownLatency.store(v3_cpp_obj(fV3.processor)->get_latency_samples(fV3.processor));
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -3647,7 +3664,7 @@ public:
 
         pData->options = 0x0;
 
-        if (fLastKnownLatency != 0 /*|| hasMidiOutput()*/ || isPluginOptionEnabled(options, PLUGIN_OPTION_FIXED_BUFFERS))
+        if (fLastKnownLatency.load() != 0 /*|| hasMidiOutput()*/ || isPluginOptionEnabled(options, PLUGIN_OPTION_FIXED_BUFFERS))
             pData->options |= PLUGIN_OPTION_FIXED_BUFFERS;
 
         if (isPluginOptionEnabled(options, PLUGIN_OPTION_USE_CHUNKS))
@@ -3731,7 +3748,7 @@ protected:
 
     v3_result v3RestartComponent(const int32_t flags) override
     {
-        fRestartFlags |= flags;
+        fRestartFlags.fetch_or(flags);
         return V3_OK;
     }
 
@@ -3851,8 +3868,8 @@ private:
     const bool kEngineHasIdleOnMainThread;
     bool fFirstActive; // first process() call after activate()
     float** fAudioAndCvOutBuffers;
-    uint32_t fLastKnownLatency;
-    int32_t fRestartFlags;
+    std::atomic<uint32_t> fLastKnownLatency;
+    std::atomic<int32_t> fRestartFlags;
     void* fLastChunk;
     EngineTimeInfo fLastTimeInfo;
     v3_process_context fV3TimeContext;
