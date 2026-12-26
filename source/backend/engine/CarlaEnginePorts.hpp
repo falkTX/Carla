@@ -21,6 +21,8 @@
 #include "CarlaEngine.hpp"
 #include "CarlaEngineInternal.hpp"
 
+#include <atomic>
+
 CARLA_BACKEND_START_NAMESPACE
 
 // -----------------------------------------------------------------------
@@ -39,6 +41,7 @@ struct CarlaEngineCVSourcePorts::ProtectedData {
     CarlaPluginPtr plugin;
 #endif
     water::Array<CarlaEngineEventCV> cvs;
+    std::atomic<uint32_t> cvCount;
 
     ProtectedData() noexcept
         : rmutex(),
@@ -46,7 +49,8 @@ struct CarlaEngineCVSourcePorts::ProtectedData {
           graph(nullptr),
           plugin(nullptr),
 #endif
-          cvs() {}
+          cvs(),
+          cvCount(0) {}
 
     ~ProtectedData()
     {
@@ -61,6 +65,7 @@ struct CarlaEngineCVSourcePorts::ProtectedData {
             delete cvs[i].cvPort;
 
         cvs.clear();
+        cvCount.store(0, std::memory_order_release);
     }
 
     CARLA_DECLARE_NON_COPYABLE(ProtectedData)

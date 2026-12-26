@@ -130,6 +130,10 @@ CarlaEngineEventPort::CarlaEngineEventPort(const CarlaEngineClient& client, cons
         fBuffer = new EngineEvent[kMaxEngineEventInternalCount];
         carla_zeroStructs(fBuffer, kMaxEngineEventInternalCount);
     }
+    else if (kProcessMode == ENGINE_PROCESS_MODE_CONTINUOUS_RACK || kProcessMode == ENGINE_PROCESS_MODE_BRIDGE)
+    {
+        fBuffer = client.getEngine().getInternalEventBuffer(isInputPort);
+    }
 }
 
 CarlaEngineEventPort::~CarlaEngineEventPort() noexcept
@@ -148,9 +152,14 @@ CarlaEngineEventPort::~CarlaEngineEventPort() noexcept
 void CarlaEngineEventPort::initBuffer() noexcept
 {
     if (kProcessMode == ENGINE_PROCESS_MODE_CONTINUOUS_RACK || kProcessMode == ENGINE_PROCESS_MODE_BRIDGE)
-        fBuffer = kClient.getEngine().getInternalEventBuffer(kIsInput);
+    {
+        if (fBuffer == nullptr)
+            fBuffer = kClient.getEngine().getInternalEventBuffer(kIsInput);
+    }
     else if (kProcessMode == ENGINE_PROCESS_MODE_PATCHBAY && ! kIsInput)
+    {
         carla_clearEngineEvents(fBuffer);
+    }
 }
 
 uint32_t CarlaEngineEventPort::getEventCount() const noexcept
@@ -371,6 +380,8 @@ bool CarlaEngineCVSourcePorts::addCVSource(CarlaEngineCVPort* const port,
         if (! pData->cvs.add(ecv))
             return false;
 
+        pData->cvCount.store(static_cast<uint32_t>(pData->cvs.size()), std::memory_order_release);
+
         if (reconfigureNow && pData->graph != nullptr && pData->plugin.get() != nullptr)
             pData->graph->reconfigureForCV(pData->plugin, static_cast<uint>(pData->cvs.size()-1), true);
     }
@@ -393,6 +404,7 @@ bool CarlaEngineCVSourcePorts::removeCVSource(const uint32_t portIndexOffset)
             {
                 delete ecv.cvPort;
                 pData->cvs.remove(i);
+                pData->cvCount.store(static_cast<uint32_t>(pData->cvs.size()), std::memory_order_release);
 
                 if (pData->graph != nullptr && pData->plugin.get() != nullptr)
                     pData->graph->reconfigureForCV(pData->plugin, static_cast<uint>(i), false);
@@ -413,6 +425,9 @@ void CarlaEngineCVSourcePorts::initPortBuffers(const float* const* const buffers
                                                const bool sampleAccurate,
                                                CarlaEngineEventPort* const eventPort)
 {
+    if (pData->cvCount.load(std::memory_order_relaxed) == 0)
+        return;
+
     CARLA_SAFE_ASSERT_RETURN(buffers != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(eventPort != nullptr,);
 

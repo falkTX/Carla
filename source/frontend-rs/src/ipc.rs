@@ -162,6 +162,8 @@ pub struct IpcServer {
     stop_flag: Arc<AtomicBool>,
     has_pending: Arc<AtomicBool>,
     inbox: Arc<Mutex<Vec<PendingIpcCommand>>>,
+    #[cfg(unix)]
+    wake_write_fd: Option<libc::c_int>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -243,15 +245,49 @@ impl IpcServer {
         let has_pending = Arc::new(AtomicBool::new(false));
         let inbox: Arc<Mutex<Vec<PendingIpcCommand>>> = Arc::new(Mutex::new(Vec::new()));
 
+        // Create a non-blocking wakeup pipe so poll() can sleep infinitely with 0 idle CPU.
+        let mut pipe_fds = [-1 as libc::c_int; 2];
+        let (wake_read_fd, wake_write_fd) = if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } == 0 {
+            for &pfd in &pipe_fds {
+                unsafe {
+                    let flags = libc::fcntl(pfd, libc::F_GETFL);
+                    if flags >= 0 {
+                        let _ = libc::fcntl(pfd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    }
+                    let fdflags = libc::fcntl(pfd, libc::F_GETFD);
+                    if fdflags >= 0 {
+                        let _ = libc::fcntl(pfd, libc::F_SETFD, fdflags | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            (Some(pipe_fds[0]), Some(pipe_fds[1]))
+        } else {
+            (None, None)
+        };
+
         let stop_clone = Arc::clone(&stop_flag);
         let pending_clone = Arc::clone(&has_pending);
         let inbox_clone = Arc::clone(&inbox);
         let handle = thread::Builder::new()
             .name("franca-ipc".into())
             .spawn(move || {
-                ipc_accept_loop(listener, stop_clone, pending_clone, inbox_clone);
+                ipc_accept_loop(
+                    listener,
+                    wake_read_fd,
+                    stop_clone,
+                    pending_clone,
+                    inbox_clone,
+                );
             })
-            .map_err(|e| format!("IPC thread spawn failed: {e}"))?;
+            .map_err(|e| {
+                if let Some(fd) = wake_read_fd {
+                    unsafe { libc::close(fd); }
+                }
+                if let Some(fd) = wake_write_fd {
+                    unsafe { libc::close(fd); }
+                }
+                format!("IPC thread spawn failed: {e}")
+            })?;
 
         Ok(Self {
             key,
@@ -261,6 +297,7 @@ impl IpcServer {
             stop_flag,
             has_pending,
             inbox,
+            wake_write_fd,
             thread: Some(handle),
         })
     }
@@ -300,6 +337,14 @@ impl IpcServer {
 
     pub fn shutdown(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if let Some(fd) = self.wake_write_fd.take() {
+            let byte: u8 = 1;
+            unsafe {
+                let _ = libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+                libc::close(fd);
+            }
+        }
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -317,6 +362,7 @@ impl Drop for IpcServer {
 #[cfg(unix)]
 fn ipc_accept_loop(
     listener: std::os::unix::net::UnixListener,
+    wake_read_fd: Option<libc::c_int>,
     stop_flag: Arc<AtomicBool>,
     has_pending: Arc<AtomicBool>,
     inbox: Arc<Mutex<Vec<PendingIpcCommand>>>,
@@ -329,13 +375,31 @@ fn ipc_accept_loop(
             thread::sleep(Duration::from_millis(25));
             continue;
         }
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
+        let mut pfds = [
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_read_fd.unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let (nfds, timeout_ms) = if wake_read_fd.is_some() {
+            (2 as libc::nfds_t, -1)
+        } else {
+            (1 as libc::nfds_t, 100)
         };
-        let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
+        let ready = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) };
         if ready <= 0 {
+            continue;
+        }
+        if pfds[1].revents != 0 {
+            break;
+        }
+        if (pfds[0].revents & libc::POLLIN) == 0 {
             continue;
         }
         match listener.accept() {
@@ -362,6 +426,9 @@ fn ipc_accept_loop(
                 thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+    if let Some(rfd) = wake_read_fd {
+        unsafe { libc::close(rfd); }
     }
 }
 

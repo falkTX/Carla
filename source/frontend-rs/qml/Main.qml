@@ -151,9 +151,15 @@ Controls.ApplicationWindow {
     }
 
     // Periodic engine idle, meter, transport & discovery poll
+    // Adaptive interval: full rate when visible with active engine/plugins; slower when minimized or idle on start page
     Timer {
         id: pollTimer
-        interval: Math.max(10, Math.min(100, ctrl.refresh_interval_ms))
+        readonly property bool isMinimized: mainWindow.visibility === Window.Minimized || !mainWindow.visible
+        readonly property bool isIdleStart: !ctrl.engine_running || (ctrl.plugin_count === 0 && !addPluginDlg.visible)
+        interval: isMinimized
+            ? 250
+            : (isIdleStart ? Math.max(80, Math.min(100, ctrl.refresh_interval_ms * 4))
+                           : Math.max(10, Math.min(100, ctrl.refresh_interval_ms)))
         running: !francaUiBusy
         repeat: true
         onTriggered: ctrl.poll_tick()

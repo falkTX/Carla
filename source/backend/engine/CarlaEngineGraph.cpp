@@ -964,8 +964,19 @@ bool RackGraph::getGroupAndPortIdFromFullName(const char* const fullPortName, ui
 CARLA_GRAPH_AVX2_CLONES
 static float findMaxNormalizedFast(const float* __restrict__ floats, const uint32_t count) noexcept
 {
-    float maxf = 0.0f;
-    for (uint32_t i = 0; i < count; ++i)
+    float max0 = 0.0f;
+    float max1 = 0.0f;
+    uint32_t i = 0;
+    const uint32_t count2 = count & ~1U;
+    for (; i < count2; i += 2)
+    {
+        const float v0 = std::fabs(floats[i]);
+        const float v1 = std::fabs(floats[i + 1]);
+        max0 = (v0 > max0) ? v0 : max0;
+        max1 = (v1 > max1) ? v1 : max1;
+    }
+    float maxf = (max0 > max1) ? max0 : max1;
+    if (i < count)
     {
         const float v = std::fabs(floats[i]);
         maxf = (v > maxf) ? v : maxf;
@@ -980,9 +991,24 @@ static void findMaxNormalizedStereoFast(const float* __restrict__ left,
                                         float& outL,
                                         float& outR) noexcept
 {
-    float maxL = 0.0f;
-    float maxR = 0.0f;
-    for (uint32_t i = 0; i < count; ++i)
+    float maxL0 = 0.0f, maxL1 = 0.0f;
+    float maxR0 = 0.0f, maxR1 = 0.0f;
+    uint32_t i = 0;
+    const uint32_t count2 = count & ~1U;
+    for (; i < count2; i += 2)
+    {
+        const float vl0 = std::fabs(left[i]);
+        const float vl1 = std::fabs(left[i + 1]);
+        const float vr0 = std::fabs(right[i]);
+        const float vr1 = std::fabs(right[i + 1]);
+        maxL0 = (vl0 > maxL0) ? vl0 : maxL0;
+        maxL1 = (vl1 > maxL1) ? vl1 : maxL1;
+        maxR0 = (vr0 > maxR0) ? vr0 : maxR0;
+        maxR1 = (vr1 > maxR1) ? vr1 : maxR1;
+    }
+    float maxL = (maxL0 > maxL1) ? maxL0 : maxL1;
+    float maxR = (maxR0 > maxR1) ? maxR0 : maxR1;
+    if (i < count)
     {
         const float vl = std::fabs(left[i]);
         const float vr = std::fabs(right[i]);
@@ -1621,7 +1647,7 @@ public:
                             AudioSampleBuffer& cvOut,
                             MidiBuffer& midi) override
     {
-        const CarlaPluginPtr plugin = fPlugin;
+        const CarlaPluginPtr& plugin = fPlugin;
 
         if (plugin.get() == nullptr || !plugin->isEnabled() || !plugin->tryLock(kEngine->isOffline()))
         {

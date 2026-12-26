@@ -2322,9 +2322,10 @@ public:
         }
 
         // --------------------------------------------------------------------------------------------------------
-        // Zero-copy direct-buffer fast path when no post-processing, no CV, no offset, and distinct buffers
+        // Zero-copy / 1-copy direct-buffer fast path when no post-processing, no CV, no offset, and single handle
 
         bool useDirectBuffers = false;
+        bool directNeedsInputCopy = false;
 #ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
         if (timeOffset == 0 && fHandle2 == nullptr && pData->cvIn.count == 0 && pData->cvOut.count == 0)
         {
@@ -2347,21 +2348,44 @@ public:
                         }
                     }
                 }
-                useDirectBuffers = distinct;
+                useDirectBuffers = true;
+                directNeedsInputCopy = !distinct && pData->audioIn.count > 0;
             }
         }
 #endif
 
         if (useDirectBuffers)
         {
+            float** processIn = const_cast<float**>(audioIn);
+            if (directNeedsInputCopy)
+            {
+                for (uint32_t i=0; i < pData->audioIn.count; ++i)
+                    carla_copyFloats(fAudioAndCvInBuffers[i], audioIn[i], frames);
+                processIn = fAudioAndCvInBuffers;
+            }
+
             fIsProcessing = true;
             fDescriptor->process(fHandle,
-                                 const_cast<float**>(audioIn), audioOut, frames,
+                                 processIn, audioOut, frames,
                                  fMidiInEvents, fMidiEventInCount);
             fIsProcessing = false;
 
             if (fTimeInfo.playing)
                 fTimeInfo.frame += frames;
+
+            if (pData->event.portOut != nullptr && fMidiEventOutCount > 0)
+            {
+                for (uint32_t k = 0; k < fMidiEventOutCount; ++k)
+                {
+                    const uint8_t channel = uint8_t(MIDI_GET_CHANNEL_FROM_DATA(fMidiOutEvents[k].data));
+                    const uint8_t port    = fMidiOutEvents[k].port;
+
+                    if (fMidiOut.count > 1 && port < fMidiOut.count)
+                        fMidiOut.ports[port]->writeMidiEvent(fMidiOutEvents[k].time, channel, fMidiOutEvents[k].size, fMidiOutEvents[k].data);
+                    else
+                        pData->event.portOut->writeMidiEvent(fMidiOutEvents[k].time, channel, fMidiOutEvents[k].size, fMidiOutEvents[k].data);
+                }
+            }
 
             pData->singleMutex.unlock();
             return true;

@@ -250,7 +250,9 @@ struct ProcessBufferOp   : public AudioGraphRenderingOp<ProcessBufferOp>
           totalAudioChans (jmax (1U, totalNumChans)),
           totalCVIns (cvInChannelsUsed.size()),
           totalCVOuts (cvOutChannelsUsed.size()),
-          midiBufferToUse (midiBuffer)
+          midiBufferToUse (midiBuffer),
+          cachedAudioPtrs (nullptr),
+          cachedCVPtrs (nullptr)
     {
         audioChannels.calloc (totalAudioChans);
         cvInChannels.calloc (totalCVIns);
@@ -265,22 +267,30 @@ struct ProcessBufferOp   : public AudioGraphRenderingOp<ProcessBufferOp>
                   const OwnedArray<MidiBuffer>& sharedMidiBuffers,
                   const int numSamples)
     {
-        HeapBlock<float*>& audioChannelsCopy = audioChannels;
-        HeapBlock<float*>& cvInChannelsCopy  = cvInChannels;
-        HeapBlock<float*>& cvOutChannelsCopy = cvOutChannels;
+        float* const* const audioPtrs = sharedAudioBufferChans.getArrayOfWritePointers();
+        if (audioPtrs != cachedAudioPtrs)
+        {
+            cachedAudioPtrs = audioPtrs;
+            for (uint i = 0; i < totalAudioChans; ++i)
+                audioChannels[i] = audioPtrs[audioChannelsToUse.getUnchecked (i)];
+        }
 
-        for (uint i = 0; i < totalAudioChans; ++i)
-            audioChannelsCopy[i] = sharedAudioBufferChans.getWritePointer (audioChannelsToUse.getUnchecked (i), 0);
+        if (totalCVIns != 0 || totalCVOuts != 0)
+        {
+            float* const* const cvPtrs = sharedCVBufferChans.getArrayOfWritePointers();
+            if (cvPtrs != cachedCVPtrs)
+            {
+                cachedCVPtrs = cvPtrs;
+                for (uint i = 0; i < totalCVIns; ++i)
+                    cvInChannels[i] = cvPtrs[cvInChannelsToUse.getUnchecked (i)];
+                for (uint i = 0; i < totalCVOuts; ++i)
+                    cvOutChannels[i] = cvPtrs[cvOutChannelsToUse.getUnchecked (i)];
+            }
+        }
 
-        for (uint i = 0; i < totalCVIns; ++i)
-            cvInChannels[i] = sharedCVBufferChans.getWritePointer (cvInChannelsToUse.getUnchecked (i), 0);
-
-        for (uint i = 0; i < totalCVOuts; ++i)
-            cvOutChannels[i] = sharedCVBufferChans.getWritePointer (cvOutChannelsToUse.getUnchecked (i), 0);
-
-        AudioSampleBuffer audioBuffer (audioChannelsCopy, totalAudioChans, numSamples);
-        AudioSampleBuffer cvInBuffer  (cvInChannelsCopy, totalCVIns, numSamples);
-        AudioSampleBuffer cvOutBuffer (cvOutChannelsCopy, totalCVOuts, numSamples);
+        AudioSampleBuffer audioBuffer (audioChannels, totalAudioChans, numSamples);
+        AudioSampleBuffer cvInBuffer  (cvInChannels, totalCVIns, numSamples);
+        AudioSampleBuffer cvOutBuffer (cvOutChannels, totalCVOuts, numSamples);
 
         if (processor->isSuspended())
         {
@@ -316,6 +326,8 @@ private:
     const uint totalCVIns;
     const uint totalCVOuts;
     const int midiBufferToUse;
+    float* const* cachedAudioPtrs;
+    float* const* cachedCVPtrs;
 
     CARLA_DECLARE_NON_COPYABLE (ProcessBufferOp)
 };

@@ -89,7 +89,7 @@ bool CarlaEngineRunner::run() noexcept
 
     for (uint i=0, count = kEngine->getCurrentPluginCount(); i < count; ++i)
     {
-        const CarlaPluginPtr plugin = kEngine->getPluginUnchecked(i);
+        const CarlaPluginPtr& plugin = kEngine->getPluginUnchecked(i);
 
         CARLA_SAFE_ASSERT_CONTINUE(plugin.get() != nullptr && plugin->isEnabled());
         CARLA_SAFE_ASSERT_UINT2(i == plugin->getId(), i, plugin->getId());

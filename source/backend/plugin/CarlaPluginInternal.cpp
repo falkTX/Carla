@@ -638,7 +638,9 @@ CarlaPlugin::ProtectedData::PostRtEvents::PostRtEvents() noexcept
       dataPendingRT(dataPool),
       dataMutex(),
       dataPendingMutex(),
-      poolMutex() {}
+      poolMutex(),
+      hasPendingRT(false),
+      hasData(false) {}
 
 CarlaPlugin::ProtectedData::PostRtEvents::~PostRtEvents() noexcept
 {
@@ -648,6 +650,8 @@ CarlaPlugin::ProtectedData::PostRtEvents::~PostRtEvents() noexcept
 
     data.clear();
     dataPendingRT.clear();
+    hasPendingRT.store(false, std::memory_order_release);
+    hasData.store(false, std::memory_order_release);
 }
 
 void CarlaPlugin::ProtectedData::PostRtEvents::appendRT(const PluginPostRtEvent& e) noexcept
@@ -657,11 +661,15 @@ void CarlaPlugin::ProtectedData::PostRtEvents::appendRT(const PluginPostRtEvent&
         const CarlaMutexLocker cml(poolMutex);
         dataPendingRT.append(e);
     }
+    hasPendingRT.store(true, std::memory_order_release);
     dataPendingMutex.unlock();
 }
 
 void CarlaPlugin::ProtectedData::PostRtEvents::trySplice() noexcept
 {
+    if (! hasPendingRT.load(std::memory_order_acquire))
+        return;
+
     const CarlaMutexTryLocker cmtl(dataPendingMutex);
 
     if (cmtl.wasLocked() && dataPendingRT.isNotEmpty() && dataMutex.tryLock())
@@ -670,6 +678,8 @@ void CarlaPlugin::ProtectedData::PostRtEvents::trySplice() noexcept
             const CarlaMutexLocker cml(poolMutex);
             dataPendingRT.moveTo(data, true);
         }
+        hasPendingRT.store(false, std::memory_order_release);
+        hasData.store(true, std::memory_order_release);
         dataMutex.unlock();
     }
 }

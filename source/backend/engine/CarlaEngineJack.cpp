@@ -646,6 +646,9 @@ public:
                          const bool sampleAccurate,
                          CarlaEngineEventPort* const eventPort) override
     {
+        if (pData->cvCount.load(std::memory_order_relaxed) == 0)
+            return;
+
         if (! fUseClient)
             return CarlaEngineCVSourcePorts::initPortBuffers(buffers, frames, sampleAccurate, eventPort);
 

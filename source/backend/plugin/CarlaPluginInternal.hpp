@@ -12,6 +12,8 @@
 
 #include "CarlaMIDI.h"
 #include "CarlaMutex.hpp"
+
+#include <atomic>
 #include "RtLinkedList.hpp"
 
 #include "extra/String.hpp"
@@ -321,6 +323,11 @@ struct CarlaPlugin::ProtectedData {
         void appendRT(const PluginPostRtEvent& event) noexcept;
         void trySplice() noexcept;
 
+        inline bool hasAnyData() const noexcept
+        {
+            return hasData.load(std::memory_order_acquire);
+        }
+
         struct Access {
             Access(PostRtEvents& e)
               : data2(e.dataPool),
@@ -331,6 +338,7 @@ struct CarlaPlugin::ProtectedData {
 
                 if (e.data.isNotEmpty())
                     e.data.moveTo(data2, true);
+                e.hasData.store(false, std::memory_order_release);
             }
 
             ~Access()
@@ -361,6 +369,8 @@ struct CarlaPlugin::ProtectedData {
         CarlaMutex dataMutex;
         CarlaMutex dataPendingMutex;
         CarlaMutex poolMutex;
+        std::atomic<bool> hasPendingRT;
+        std::atomic<bool> hasData;
 
         CARLA_DECLARE_NON_COPYABLE(PostRtEvents)
 

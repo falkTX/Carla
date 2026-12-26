@@ -2191,6 +2191,9 @@ void CarlaPlugin::idle()
 #endif
     }
 
+    if (! pData->postRtEvents.hasAnyData())
+        return;
+
     ProtectedData::PostRtEvents::Access rtEvents(pData->postRtEvents);
 
     if (rtEvents.isEmpty())
