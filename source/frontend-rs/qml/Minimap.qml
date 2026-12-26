@@ -21,12 +21,13 @@ Item {
 
     implicitHeight: 130
 
-    onSceneDataChanged: miniCanvas.requestPaint()
-    onPanXChanged: miniCanvas.requestPaint()
-    onPanYChanged: miniCanvas.requestPaint()
-    onZoomChanged: miniCanvas.requestPaint()
-    onViewportWChanged: miniCanvas.requestPaint()
-    onViewportHChanged: miniCanvas.requestPaint()
+    onVisibleChanged: if (visible) miniCanvas.requestPaint()
+    onSceneDataChanged: if (visible) miniCanvas.requestPaint()
+    onPanXChanged: if (visible) miniCanvas.requestPaint()
+    onPanYChanged: if (visible) miniCanvas.requestPaint()
+    onZoomChanged: if (visible) miniCanvas.requestPaint()
+    onViewportWChanged: if (visible) miniCanvas.requestPaint()
+    onViewportHChanged: if (visible) miniCanvas.requestPaint()
 
     Canvas {
         id: miniCanvas

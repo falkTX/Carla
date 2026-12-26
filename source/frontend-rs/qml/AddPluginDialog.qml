@@ -130,6 +130,12 @@ Controls.ApplicationWindow {
         spacing: Kirigami.Units.smallSpacing
         RowLayout {
             Layout.fillWidth: true
+            Timer {
+                id: searchDebounce
+                interval: 45
+                repeat: false
+                onTriggered: win.filterRows(false)
+            }
             Kirigami.SearchField {
                 id: search
                 autoAccept: false
@@ -138,10 +144,17 @@ Controls.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 80
                 placeholderText: qsTr("Search plugins…")
-                onTextChanged: win.filterRows(false)
+                onTextChanged: {
+                    if (text.length === 0) {
+                        searchDebounce.stop();
+                        win.filterRows(false);
+                    } else {
+                        searchDebounce.restart();
+                    }
+                }
                 Keys.onDownPressed: if (win.plugin) table.forceActiveFocus()
-                Keys.onReturnPressed: win.commit(false)
-                Keys.onEnterPressed: win.commit(false)
+                Keys.onReturnPressed: { searchDebounce.stop(); win.filterRows(false); win.commit(false); }
+                Keys.onEnterPressed: { searchDebounce.stop(); win.filterRows(false); win.commit(false); }
             }
             Controls.ToolButton {
                 id: favorites

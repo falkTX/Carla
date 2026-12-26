@@ -5,6 +5,10 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/core/qlist/qlist_f32.h");
+        type QList_f32 = cxx_qt_lib::QList<f32>;
+        include!("cxx-qt-lib/core/qlist/qlist_i32.h");
+        type QList_i32 = cxx_qt_lib::QList<i32>;
 
         include!("cpp/qt_boot.h");
         #[namespace = "franca_qt"]
@@ -64,13 +68,17 @@ pub mod qobject {
         #[qproperty(QString, rack_json)]
         #[qproperty(QString, categories_json)]
         #[qproperty(QString, meters_json)]
+        #[qproperty(QList_f32, meter_values)]
+        #[qproperty(QList_i32, canvas_notes_list)]
         #[qproperty(QString, patchbay_json)]
         #[qproperty(QString, files_json)]
+        #[qproperty(QString, recent_projects_json)]
         #[qproperty(QString, logs_text)]
         #[qproperty(QString, log_dir)]
         #[qproperty(QString, cancelable_action_text)]
         #[qproperty(i32, discovery_revision)]
         #[qproperty(i32, plugin_edit_revision)]
+        #[qproperty(i32, last_edited_plugin_id)]
         type FrancaController = super::FrancaControllerRust;
 
         #[qsignal]
@@ -119,6 +127,12 @@ pub mod qobject {
         fn is_project_url(self: &FrancaController, path_or_url: QString) -> bool;
         #[qinvokable]
         fn load_file_url(self: Pin<&mut FrancaController>, path_or_url: QString);
+        #[qinvokable]
+        fn open_recent_project(self: Pin<&mut FrancaController>, path: QString);
+        #[qinvokable]
+        fn remove_recent_project(self: Pin<&mut FrancaController>, path: QString);
+        #[qinvokable]
+        fn clear_recent_projects(self: Pin<&mut FrancaController>);
         #[qinvokable]
         fn recover_autosave(self: Pin<&mut FrancaController>);
         #[qinvokable]
@@ -185,6 +199,8 @@ pub mod qobject {
         // Plugin Parameter Editor
         #[qinvokable]
         fn get_plugin_edit_json(self: &FrancaController, plugin_id: i32) -> QString;
+        #[qinvokable]
+        fn get_plugin_edit_values_json(self: &FrancaController, plugin_id: i32) -> QString;
         #[qinvokable]
         fn mix_value(self: &FrancaController, plugin_id: i32, param_id: i32) -> f32;
         #[qinvokable]
@@ -285,6 +301,8 @@ pub mod qobject {
         #[qinvokable]
         fn patchbay_move_box(self: Pin<&mut FrancaController>, group_id: i32, split_part: i32, x: f32, y: f32);
         #[qinvokable]
+        fn patchbay_move_boxes(self: Pin<&mut FrancaController>, moves_json: QString);
+        #[qinvokable]
         fn patchbay_commit_group_pos(self: Pin<&mut FrancaController>, group_id: i32);
         #[qinvokable]
         fn patchbay_split_group(self: Pin<&mut FrancaController>, group_id: i32);
@@ -370,7 +388,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use cxx_qt::CxxQtType;
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QList, QString};
 
 use crate::controller::FrancaCore;
 use crate::ffi::dirs_home;
@@ -458,13 +476,40 @@ pub struct FrancaControllerRust {
     rack_json: QString,
     categories_json: QString,
     meters_json: QString,
+    meter_values: QList<f32>,
+    canvas_notes_list: QList<i32>,
     patchbay_json: QString,
     files_json: QString,
+    recent_projects_json: QString,
     logs_text: QString,
     log_dir: QString,
     cancelable_action_text: QString,
     discovery_revision: i32,
     plugin_edit_revision: i32,
+    last_edited_plugin_id: i32,
+    sync_cache: SyncCache,
+}
+
+#[derive(Default)]
+struct SyncCache {
+    window_title: String,
+    project_path: String,
+    autosave_status: String,
+    has_recovery: bool,
+    recovery_json: String,
+    driver_name: String,
+    buf_sizes_key: (u32, usize),
+    sample_rates_key: (u64, usize),
+    buffer_sizes_json: String,
+    sample_rates_json: String,
+    undo_label: String,
+    redo_label: String,
+    transport_frame: u64,
+    transport_sr_bits: u64,
+    transport_bbt: (i32, i32, i32),
+    cancelable_action: String,
+    meter_values: Vec<f32>,
+    canvas_notes: Vec<i32>,
 }
 
 impl Default for FrancaControllerRust {
@@ -474,23 +519,54 @@ impl Default for FrancaControllerRust {
         let rack = QString::from(&core.rack_json());
         let pb = QString::from(&core.patchbay_json());
         let files = QString::from(&core.files_json());
+        let recent = QString::from(&core.recent_projects_json());
         let logs = QString::from(&logging::ui_lines_snapshot().join("\n"));
         let log_dir = QString::from(&logging::current_log_dir().to_string_lossy().into_owned());
-        let meters = QString::from(&core.meters_json());
-        let title = QString::from(&core.window_title());
-        let driver = QString::from(&core.running_driver_name);
-        let buf_sizes = QString::from(
-            &serde_json::to_string(&core.effective_buffer_sizes()).unwrap_or_else(|_| "[]".into()),
-        );
-        let sample_rates = QString::from(
-            &serde_json::to_string(&core.effective_sample_rates()).unwrap_or_else(|_| "[]".into()),
-        );
+        let meter_vals = core.meter_values_flat();
+        let meter_qlist = QList::<f32>::from(&meter_vals);
+        let canvas_notes_vals = core.canvas_notes_vec();
+        let canvas_notes_qlist = QList::<i32>::from(&canvas_notes_vals);
+        let meters = QString::from("{}");
+        let title_str = core.window_title();
+        let title = QString::from(&title_str);
+        let driver_str = core.running_driver_name.clone();
+        let driver = QString::from(&driver_str);
+        let buf_sizes_str =
+            serde_json::to_string(&core.effective_buffer_sizes()).unwrap_or_else(|_| "[]".into());
+        let buf_sizes = QString::from(&buf_sizes_str);
+        let sample_rates_str =
+            serde_json::to_string(&core.effective_sample_rates()).unwrap_or_else(|_| "[]".into());
+        let sample_rates = QString::from(&sample_rates_str);
 
         let recovery_json = core
             .pending_recovery
             .as_ref()
             .and_then(|r| serde_json::to_string(r).ok())
             .unwrap_or_default();
+
+        let sync_cache = SyncCache {
+            window_title: title_str,
+            project_path: String::new(),
+            autosave_status: String::new(),
+            has_recovery: core.pending_recovery.is_some(),
+            recovery_json: recovery_json.clone(),
+            driver_name: driver_str,
+            buf_sizes_key: (core.buffer_size, core.runtime_dev_info.buffer_sizes.len()),
+            sample_rates_key: (
+                core.sample_rate.to_bits(),
+                core.runtime_dev_info.sample_rates.len(),
+            ),
+            buffer_sizes_json: buf_sizes_str,
+            sample_rates_json: sample_rates_str,
+            undo_label: "Undo".into(),
+            redo_label: "Redo".into(),
+            transport_frame: 0,
+            transport_sr_bits: core.sample_rate.to_bits(),
+            transport_bbt: (1, 1, 0),
+            cancelable_action: String::new(),
+            meter_values: meter_vals,
+            canvas_notes: canvas_notes_vals,
+        };
 
         Self {
             window_title: title,
@@ -543,13 +619,18 @@ impl Default for FrancaControllerRust {
             rack_json: rack,
             categories_json: cats,
             meters_json: meters,
+            meter_values: meter_qlist,
+            canvas_notes_list: canvas_notes_qlist,
             patchbay_json: pb,
             files_json: files,
+            recent_projects_json: recent,
             logs_text: logs,
             log_dir,
             cancelable_action_text: QString::from(""),
             discovery_revision: 0,
             plugin_edit_revision: 0,
+            last_edited_plugin_id: -1,
+            sync_cache,
             core,
         }
     }
@@ -564,60 +645,95 @@ impl qobject::FrancaController {
         let quit_req = std::mem::take(&mut self.as_mut().rust_mut().core.pending.quit_requested);
         let rack_dirty = std::mem::take(&mut self.as_mut().rust_mut().core.pending.rack_dirty);
         let pb_dirty = std::mem::take(&mut self.as_mut().rust_mut().core.pending.patchbay_dirty);
-        let edit_dirty = !std::mem::take(&mut self.as_mut().rust_mut().core.pending.plugin_edit_dirty_ids).is_empty();
+        let edit_dirty_ids =
+            std::mem::take(&mut self.as_mut().rust_mut().core.pending.plugin_edit_dirty_ids);
+        let edit_dirty = !edit_dirty_ids.is_empty();
         let logs_dirty = std::mem::take(&mut self.as_mut().rust_mut().core.pending.logs_dirty);
         let files_dirty = std::mem::take(&mut self.as_mut().rust_mut().core.pending.files_dirty);
         let disc_dirty = std::mem::take(&mut self.as_mut().rust_mut().core.pending.discovery_dirty);
+        let recent_dirty =
+            std::mem::take(&mut self.as_mut().rust_mut().core.pending.recent_projects_dirty);
 
-        let title = QString::from(&self.rust().core.window_title());
-        if *self.window_title() != title {
-            self.as_mut().set_window_title(title);
+        // Rust-side string diffing avoids allocating/converting UTF-16 QStrings on unchanged 50 Hz ticks
+        let title_str = self.rust().core.window_title();
+        if self.rust().sync_cache.window_title != title_str {
+            let q = QString::from(&title_str);
+            self.as_mut().rust_mut().sync_cache.window_title = title_str;
+            self.as_mut().set_window_title(q);
         }
-        let pname = QString::from(
-            self.rust()
+        let pname_changed = {
+            let r = self.rust();
+            let cur = r
                 .core
                 .project_filename
                 .as_ref()
                 .and_then(|n| n.to_str())
-                .unwrap_or(""),
-        );
-        if *self.project_path() != pname {
-            self.as_mut().set_project_path(pname);
+                .unwrap_or("");
+            if r.sync_cache.project_path != cur {
+                Some(cur.to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(p) = pname_changed {
+            let q = QString::from(&p);
+            self.as_mut().rust_mut().sync_cache.project_path = p;
+            self.as_mut().set_project_path(q);
         }
         let dirty = self.rust().core.project_dirty;
         if *self.project_dirty() != dirty {
             self.as_mut().set_project_dirty(dirty);
         }
-        let auto_label = if !self.rust().core.last_autosave_label.is_empty() && dirty {
-            format!("Autosaved {}", self.rust().core.last_autosave_label)
-        } else if dirty {
-            "Unsaved changes".to_string()
-        } else {
-            String::new()
+        let auto_changed = {
+            let r = self.rust();
+            let desired: std::borrow::Cow<'_, str> =
+                if !r.core.last_autosave_label.is_empty() && dirty {
+                    std::borrow::Cow::Owned(format!("Autosaved {}", r.core.last_autosave_label))
+                } else if dirty {
+                    std::borrow::Cow::Borrowed("Unsaved changes")
+                } else {
+                    std::borrow::Cow::Borrowed("")
+                };
+            if r.sync_cache.autosave_status != desired.as_ref() {
+                Some(desired.into_owned())
+            } else {
+                None
+            }
         };
-        let auto_q = QString::from(&auto_label);
-        if *self.autosave_status() != auto_q {
-            self.as_mut().set_autosave_status(auto_q);
+        if let Some(a) = auto_changed {
+            let q = QString::from(&a);
+            self.as_mut().rust_mut().sync_cache.autosave_status = a;
+            self.as_mut().set_autosave_status(q);
         }
-        let rec_str = self
-            .rust()
-            .core
-            .pending_recovery
-            .as_ref()
-            .and_then(|r| serde_json::to_string(r).ok())
-            .unwrap_or_default();
-        let rec_q = QString::from(&rec_str);
-        if *self.pending_recovery_json() != rec_q {
-            self.as_mut().set_pending_recovery_json(rec_q);
+        let has_rec = self.rust().core.pending_recovery.is_some();
+        if has_rec || self.rust().sync_cache.has_recovery {
+            let rec_str = self
+                .rust()
+                .core
+                .pending_recovery
+                .as_ref()
+                .and_then(|r| serde_json::to_string(r).ok())
+                .unwrap_or_default();
+            if self.rust().sync_cache.recovery_json != rec_str {
+                let q = QString::from(&rec_str);
+                let cache = &mut self.as_mut().rust_mut().sync_cache;
+                cache.recovery_json = rec_str;
+                cache.has_recovery = has_rec;
+                self.as_mut().set_pending_recovery_json(q);
+            } else {
+                self.as_mut().rust_mut().sync_cache.has_recovery = has_rec;
+            }
         }
 
         let running = self.rust().core.engine_running;
         if *self.engine_running() != running {
             self.as_mut().set_engine_running(running);
         }
-        let drv = QString::from(&self.rust().core.running_driver_name);
-        if *self.driver_name() != drv {
-            self.as_mut().set_driver_name(drv);
+        if self.rust().sync_cache.driver_name != self.rust().core.running_driver_name {
+            let drv = self.rust().core.running_driver_name.clone();
+            let q = QString::from(&drv);
+            self.as_mut().rust_mut().sync_cache.driver_name = drv;
+            self.as_mut().set_driver_name(q);
         }
         let pcount = self.rust().core.slots.len() as i32;
         if *self.plugin_count() != pcount {
@@ -651,19 +767,44 @@ impl qobject::FrancaController {
         if *self.variable_sample_rate() != var_sr {
             self.as_mut().set_variable_sample_rate(var_sr);
         }
-        let bufs_j = QString::from(
-            &serde_json::to_string(&self.rust().core.effective_buffer_sizes())
-                .unwrap_or_else(|_| "[]".into()),
+        // Only recompute & serialize buffer sizes / sample rates when driver/size/rate actually changes
+        let cur_buf_key = (
+            self.rust().core.buffer_size,
+            self.rust().core.runtime_dev_info.buffer_sizes.len(),
         );
-        if *self.buffer_sizes_json() != bufs_j {
-            self.as_mut().set_buffer_sizes_json(bufs_j);
+        if self.rust().sync_cache.buf_sizes_key != cur_buf_key {
+            let s = serde_json::to_string(&self.rust().core.effective_buffer_sizes())
+                .unwrap_or_else(|_| "[]".into());
+            let changed = self.rust().sync_cache.buffer_sizes_json != s;
+            {
+                let cache = &mut self.as_mut().rust_mut().sync_cache;
+                cache.buf_sizes_key = cur_buf_key;
+                if changed {
+                    cache.buffer_sizes_json = s.clone();
+                }
+            }
+            if changed {
+                self.as_mut().set_buffer_sizes_json(QString::from(&s));
+            }
         }
-        let srs_j = QString::from(
-            &serde_json::to_string(&self.rust().core.effective_sample_rates())
-                .unwrap_or_else(|_| "[]".into()),
+        let cur_sr_key = (
+            self.rust().core.sample_rate.to_bits(),
+            self.rust().core.runtime_dev_info.sample_rates.len(),
         );
-        if *self.sample_rates_json() != srs_j {
-            self.as_mut().set_sample_rates_json(srs_j);
+        if self.rust().sync_cache.sample_rates_key != cur_sr_key {
+            let s = serde_json::to_string(&self.rust().core.effective_sample_rates())
+                .unwrap_or_else(|_| "[]".into());
+            let changed = self.rust().sync_cache.sample_rates_json != s;
+            {
+                let cache = &mut self.as_mut().rust_mut().sync_cache;
+                cache.sample_rates_key = cur_sr_key;
+                if changed {
+                    cache.sample_rates_json = s.clone();
+                }
+            }
+            if changed {
+                self.as_mut().set_sample_rates_json(QString::from(&s));
+            }
         }
 
         // Undo / Redo
@@ -675,13 +816,17 @@ impl qobject::FrancaController {
         if *self.can_redo() != cr {
             self.as_mut().set_can_redo(cr);
         }
-        let ul = QString::from(&self.rust().core.history.undo_label());
-        if *self.undo_label() != ul {
-            self.as_mut().set_undo_label(ul);
+        let ul = self.rust().core.history.undo_label();
+        if self.rust().sync_cache.undo_label != ul {
+            let q = QString::from(&ul);
+            self.as_mut().rust_mut().sync_cache.undo_label = ul;
+            self.as_mut().set_undo_label(q);
         }
-        let rl = QString::from(&self.rust().core.history.redo_label());
-        if *self.redo_label() != rl {
-            self.as_mut().set_redo_label(rl);
+        let rl = self.rust().core.history.redo_label();
+        if self.rust().sync_cache.redo_label != rl {
+            let q = QString::from(&rl);
+            self.as_mut().rust_mut().sync_cache.redo_label = rl;
+            self.as_mut().set_redo_label(q);
         }
 
         // Layout & Settings flags (read scalar Copy fields without cloning Vec/Map settings)
@@ -798,7 +943,7 @@ impl qobject::FrancaController {
             self.as_mut().set_selected_patchbay_plugin_id(sel_pb_pid);
         }
 
-        // Transport
+        // Transport (only format strings when frame / sample_rate / BBT actually changed!)
         let t = self.rust().core.transport_info;
         if *self.transport_playing() != t.playing {
             self.as_mut().set_transport_playing(t.playing);
@@ -811,26 +956,32 @@ impl qobject::FrancaController {
         } else {
             44100.0
         };
-        let secs = t.frame as f64 / sr_f;
-        let mins = (secs / 60.0).floor() as u64;
-        let rem_secs = secs - (mins as f64 * 60.0);
-        let hrs = mins / 60;
-        let rem_mins = mins % 60;
-        let f_str = QString::from(&format!("{:09}", t.frame));
-        if *self.transport_frame_str() != f_str {
+        let sr_bits = sr_f.to_bits();
+        if self.rust().sync_cache.transport_frame != t.frame
+            || self.rust().sync_cache.transport_sr_bits != sr_bits
+        {
+            let secs = t.frame as f64 / sr_f;
+            let mins = (secs / 60.0).floor() as u64;
+            let rem_secs = secs - (mins as f64 * 60.0);
+            let hrs = mins / 60;
+            let rem_mins = mins % 60;
+            let f_str = QString::from(&format!("{:09}", t.frame));
+            let t_str = QString::from(&format!("{hrs:02}:{rem_mins:02}:{rem_secs:06.3}"));
+            {
+                let cache = &mut self.as_mut().rust_mut().sync_cache;
+                cache.transport_frame = t.frame;
+                cache.transport_sr_bits = sr_bits;
+            }
             self.as_mut().set_transport_frame_str(f_str);
-        }
-        let t_str = QString::from(&format!("{hrs:02}:{rem_mins:02}:{rem_secs:06.3}"));
-        if *self.transport_time_str() != t_str {
             self.as_mut().set_transport_time_str(t_str);
         }
-        let bbt_str = QString::from(&format!(
-            "{:03}|{:02}|{:04}",
-            t.bar.max(1),
-            t.beat.max(1),
-            t.tick.max(0)
-        ));
-        if *self.transport_bbt_str() != bbt_str {
+        let cur_bbt = (t.bar.max(1), t.beat.max(1), t.tick.max(0));
+        if self.rust().sync_cache.transport_bbt != cur_bbt {
+            let bbt_str = QString::from(&format!(
+                "{:03}|{:02}|{:04}",
+                cur_bbt.0, cur_bbt.1, cur_bbt.2
+            ));
+            self.as_mut().rust_mut().sync_cache.transport_bbt = cur_bbt;
             self.as_mut().set_transport_bbt_str(bbt_str);
         }
         let t_jack = self.rust().core.transport_mode == ENGINE_TRANSPORT_MODE_JACK;
@@ -843,9 +994,11 @@ impl qobject::FrancaController {
         }
 
         // Cancelable action
-        let ca = QString::from(&self.rust().core.cancelable_action_msg);
-        if *self.cancelable_action_text() != ca {
-            self.as_mut().set_cancelable_action_text(ca);
+        if self.rust().sync_cache.cancelable_action != self.rust().core.cancelable_action_msg {
+            let ca = self.rust().core.cancelable_action_msg.clone();
+            let q = QString::from(&ca);
+            self.as_mut().rust_mut().sync_cache.cancelable_action = ca;
+            self.as_mut().set_cancelable_action_text(q);
         }
 
         // Dirty JSON view-models
@@ -861,6 +1014,10 @@ impl qobject::FrancaController {
             let j = QString::from(&self.rust().core.files_json());
             self.as_mut().set_files_json(j);
         }
+        if recent_dirty {
+            let j = QString::from(&self.rust().core.recent_projects_json());
+            self.as_mut().set_recent_projects_json(j);
+        }
         if logs_dirty {
             let txt = QString::from(&logging::ui_lines_snapshot().join("\n"));
             self.as_mut().set_logs_text(txt);
@@ -870,14 +1027,30 @@ impl qobject::FrancaController {
             self.as_mut().set_discovery_revision(rev);
         }
         if edit_dirty {
+            let edited_pid = if edit_dirty_ids.len() == 1 {
+                edit_dirty_ids[0] as i32
+            } else {
+                -1
+            };
+            if *self.last_edited_plugin_id() != edited_pid {
+                self.as_mut().set_last_edited_plugin_id(edited_pid);
+            }
             let rev = *self.plugin_edit_revision() + 1;
             self.as_mut().set_plugin_edit_revision(rev);
         }
 
-        // Fast meters update (only push when running or non-empty)
-        let mj = QString::from(&self.rust().core.meters_json());
-        if *self.meters_json() != mj {
-            self.as_mut().set_meters_json(mj);
+        // Zero-JSON fast meter update: compare flat Vec<f32> directly in Rust before updating QList<f32>
+        let mv = self.rust().core.meter_values_flat();
+        if self.rust().sync_cache.meter_values != mv {
+            let qlist = QList::<f32>::from(&mv);
+            self.as_mut().rust_mut().sync_cache.meter_values = mv;
+            self.as_mut().set_meter_values(qlist);
+        }
+        let cn = self.rust().core.canvas_notes_vec();
+        if self.rust().sync_cache.canvas_notes != cn {
+            let qlist = QList::<i32>::from(&cn);
+            self.as_mut().rust_mut().sync_cache.canvas_notes = cn;
+            self.as_mut().set_canvas_notes_list(qlist);
         }
 
         // Emit signals
@@ -1013,6 +1186,25 @@ impl qobject::FrancaController {
     pub fn load_file_url(mut self: Pin<&mut Self>, path_or_url: QString) {
         let path = local_file_path(&path_or_url.to_string());
         self.as_mut().rust_mut().core.load_project_or_file(&path);
+        self.sync_properties();
+    }
+
+    pub fn open_recent_project(mut self: Pin<&mut Self>, path: QString) {
+        let p = PathBuf::from(path.to_string());
+        let _ = self.as_mut().rust_mut().core.open_recent_project(&p);
+        self.sync_properties();
+    }
+
+    pub fn remove_recent_project(mut self: Pin<&mut Self>, path: QString) {
+        self.as_mut()
+            .rust_mut()
+            .core
+            .remove_recent_project(&path.to_string());
+        self.sync_properties();
+    }
+
+    pub fn clear_recent_projects(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().core.clear_recent_projects();
         self.sync_properties();
     }
 
@@ -1329,6 +1521,13 @@ impl qobject::FrancaController {
             return QString::from("{}");
         }
         QString::from(&self.rust().core.plugin_edit_json(plugin_id as u32))
+    }
+
+    pub fn get_plugin_edit_values_json(&self, plugin_id: i32) -> QString {
+        if plugin_id < 0 {
+            return QString::from("{}");
+        }
+        QString::from(&self.rust().core.plugin_edit_values_json(plugin_id as u32))
     }
 
     // Rack faders only need one scalar, even for plugins with thousands of parameters.
@@ -1852,6 +2051,32 @@ impl qobject::FrancaController {
             core.patchbay
                 .move_box(group_id as u32, split_part.max(0) as u8, x, y);
             core.pending.patchbay_dirty = true;
+        }
+        self.sync_properties();
+    }
+
+    pub fn patchbay_move_boxes(mut self: Pin<&mut Self>, moves_json: QString) {
+        #[derive(serde::Deserialize)]
+        struct BoxMove {
+            group_id: i32,
+            split_part: i32,
+            x: f32,
+            y: f32,
+        }
+        let s = moves_json.to_string();
+        if let Ok(moves) = serde_json::from_str::<Vec<BoxMove>>(&s) {
+            if !moves.is_empty() {
+                let batch: Vec<(u32, u8, f32, f32)> = moves
+                    .into_iter()
+                    .filter(|m| m.group_id >= 0)
+                    .map(|m| (m.group_id as u32, m.split_part.max(0) as u8, m.x, m.y))
+                    .collect();
+                if !batch.is_empty() {
+                    let core = &mut self.as_mut().rust_mut().core;
+                    core.patchbay.move_boxes_batch(&batch);
+                    core.pending.patchbay_dirty = true;
+                }
+            }
         }
         self.sync_properties();
     }

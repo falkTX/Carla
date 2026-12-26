@@ -72,11 +72,20 @@ impl PluginDatabase {
     }
 
     fn save(&self) {
-        let result = serde_json::to_vec(self)
-            .map_err(|e| e.to_string())
-            .and_then(|json| crate::session::write_file_atomic(&Self::cache_path(), &json));
-        if let Err(err) = result {
-            crate::logging::log_warn(&format!("Could not save plugin cache: {err}"));
+        let path = Self::cache_path();
+        match serde_json::to_vec(self) {
+            Ok(json) => {
+                let _ = std::thread::Builder::new()
+                    .name("franca-db-save".into())
+                    .spawn(move || {
+                        if let Err(err) = crate::session::write_file_atomic(&path, &json) {
+                            crate::logging::log_warn(&format!("Could not save plugin cache: {err}"));
+                        }
+                    });
+            }
+            Err(err) => {
+                crate::logging::log_warn(&format!("Could not serialize plugin cache: {err}"));
+            }
         }
     }
 
@@ -101,14 +110,29 @@ impl PluginDatabase {
 
     pub fn sort_and_dedup(&mut self) {
         self.plugins.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
+            cmp_ascii_ignore_case(&a.name, &b.name)
                 .then_with(|| a.ptype.cmp(&b.ptype))
                 .then_with(|| a.label.cmp(&b.label))
         });
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::with_capacity(self.plugins.len());
         self.plugins.retain(|p| seen.insert(p.unique_key()));
+    }
+}
+
+#[inline]
+pub fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.bytes().map(|c| c.to_ascii_lowercase());
+    let mut ib = b.bytes().map(|c| c.to_ascii_lowercase());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => match ca.cmp(&cb) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return std::cmp::Ordering::Equal,
+        }
     }
 }
 

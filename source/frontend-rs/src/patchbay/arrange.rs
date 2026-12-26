@@ -256,7 +256,10 @@ fn assign_middle_layers(
         .filter(|&(_, &d)| d == 0)
         .map(|(&k, _)| k)
         .collect();
-    zero_in.sort_by_key(|&k| (nodes_by_key[&k].name.to_lowercase(), k));
+    zero_in.sort_by(|&a, &b| {
+        crate::discovery::cmp_ascii_ignore_case(&nodes_by_key[&a].name, &nodes_by_key[&b].name)
+            .then_with(|| a.cmp(&b))
+    });
 
     let mut queue: VecDeque<NodeKey> = zero_in.into();
     let mut topo = Vec::new();
@@ -975,7 +978,12 @@ fn layout_with_spacing(
     }
 
     let mut sorted_nodes: Vec<&LayoutNode> = nodes.iter().collect();
-    sorted_nodes.sort_by_key(|n| (n.role(), n.name.to_lowercase(), n.key));
+    sorted_nodes.sort_by(|a, b| {
+        a.role()
+            .cmp(&b.role())
+            .then_with(|| crate::discovery::cmp_ascii_ignore_case(&a.name, &b.name))
+            .then_with(|| a.key.cmp(&b.key))
+    });
 
     let mut visited = HashSet::new();
     let mut components: Vec<HashSet<NodeKey>> = Vec::new();
@@ -1114,7 +1122,10 @@ fn layout_with_spacing(
             (min_c..=max_c).map(|c| (c, Vec::new())).collect();
 
         let mut comp_sorted: Vec<NodeKey> = comp.iter().copied().collect();
-        comp_sorted.sort_by_key(|&k| (nodes_by_key[&k].name.to_lowercase(), k));
+        comp_sorted.sort_by(|&a, &b| {
+            crate::discovery::cmp_ascii_ignore_case(&nodes_by_key[&a].name, &nodes_by_key[&b].name)
+                .then_with(|| a.cmp(&b))
+        });
 
         for k in comp_sorted {
             let n = nodes_by_key[&k];
@@ -1278,7 +1289,10 @@ fn layout_with_spacing(
             iso_by_col.entry(col_of[&k]).or_default().push(k);
         }
         for (_, mut keys) in iso_by_col {
-            keys.sort_by_key(|&k| (nodes_by_key[&k].name.to_lowercase(), k));
+            keys.sort_by(|&a, &b| {
+                crate::discovery::cmp_ascii_ignore_case(&nodes_by_key[&a].name, &nodes_by_key[&b].name)
+                    .then_with(|| a.cmp(&b))
+            });
             let mut col_cursor = y_cursor;
             for k in keys {
                 y_of.insert(k, col_cursor);

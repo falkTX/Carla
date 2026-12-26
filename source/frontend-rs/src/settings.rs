@@ -12,6 +12,14 @@ use crate::ffi::dirs_home;
 use crate::ffi::host::CarlaHost;
 use crate::ffi::types::*;
 
+pub const MAX_RECENT_PROJECTS: usize = 15;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecentProject {
+    pub path: String,
+    pub last_opened_unix: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DriverDeviceSettings {
@@ -120,6 +128,8 @@ pub struct FrancaSettings {
     pub split_minimap_dock: i32,
     pub disk_folders: Vec<String>,
     pub favorite_plugins: HashSet<String>,
+    pub recent_projects: Vec<RecentProject>,
+    pub recent_projects_seeded: bool,
 }
 
 fn default_audio_driver() -> String {
@@ -313,6 +323,8 @@ impl Default for FrancaSettings {
             split_minimap_dock: 2,
             disk_folders: Vec::new(),
             favorite_plugins: HashSet::new(),
+            recent_projects: Vec::new(),
+            recent_projects_seeded: false,
         }
     }
 }
@@ -324,18 +336,126 @@ impl FrancaSettings {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(settings) = serde_json::from_str::<FrancaSettings>(&raw) {
-                return settings;
+        let mut settings = if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(s) = serde_json::from_str::<FrancaSettings>(&raw) {
+                s
+            } else {
+                Self::default()
             }
+        } else {
+            let mut s = Self::default();
+            // Best-effort one-time import from legacy Carla2.conf
+            let legacy = config_home().join("falkTX").join("Carla2.conf");
+            if legacy.exists() {
+                s.import_carla2_conf(&legacy);
+            }
+            s
+        };
+        if !settings.recent_projects_seeded && settings.recent_projects.is_empty() {
+            let xbel = crate::session::data_home().join("recently-used.xbel");
+            settings.seed_recent_projects_from_xbel(&xbel);
         }
-        let mut settings = Self::default();
-        // Best-effort one-time import from legacy Carla2.conf
-        let legacy = config_home().join("falkTX").join("Carla2.conf");
-        if legacy.exists() {
-            settings.import_carla2_conf(&legacy);
-        }
+        settings.sort_and_trim_recent_projects();
         settings
+    }
+
+    pub fn record_recent_project(&mut self, path: &Path, now_unix: u64) {
+        if !crate::project::is_project_file(path) || crate::session::is_inside_autosave_dir(path) {
+            return;
+        }
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path_str = canonical.to_string_lossy().into_owned();
+        if path_str.is_empty() {
+            return;
+        }
+        self.recent_projects.retain(|e| e.path != path_str);
+        self.recent_projects.push(RecentProject {
+            path: path_str,
+            last_opened_unix: now_unix,
+        });
+        self.recent_projects_seeded = true;
+        self.sort_and_trim_recent_projects();
+    }
+
+    pub fn remove_recent_project(&mut self, path: &str) {
+        self.recent_projects.retain(|e| e.path != path);
+        self.recent_projects_seeded = true;
+    }
+
+    pub fn clear_recent_projects(&mut self) {
+        self.recent_projects.clear();
+        self.recent_projects_seeded = true;
+    }
+
+    fn sort_and_trim_recent_projects(&mut self) {
+        self.recent_projects
+            .sort_by(|a, b| b.last_opened_unix.cmp(&a.last_opened_unix).then_with(|| a.path.cmp(&b.path)));
+        let mut seen = HashSet::new();
+        self.recent_projects.retain(|e| !e.path.is_empty() && seen.insert(e.path.clone()));
+        self.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    }
+
+    pub fn seed_recent_projects_from_xbel(&mut self, xbel_path: &Path) {
+        self.recent_projects_seeded = true;
+        let Ok(content) = fs::read_to_string(xbel_path) else {
+            return;
+        };
+        let mut by_path: BTreeMap<String, u64> = BTreeMap::new();
+        let mut rest = content.as_str();
+        while let Some(idx) = rest.find("<bookmark ") {
+            rest = &rest[idx + "<bookmark ".len()..];
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let tag = &rest[..end];
+            rest = &rest[end + 1..];
+
+            let Some(href_raw) = extract_xml_attr(tag, "href") else {
+                continue;
+            };
+            let href = unescape_xml_entities(href_raw);
+            let Some(uri_path) = href.strip_prefix("file://") else {
+                continue;
+            };
+            let decoded = percent_decode_path(uri_path);
+            let p = Path::new(&decoded);
+            if !crate::project::is_project_file(p)
+                || crate::session::is_inside_autosave_dir(p)
+                || !p.is_file()
+            {
+                continue;
+            }
+            let ts = ["visited", "modified", "added"]
+                .into_iter()
+                .filter_map(|attr| extract_xml_attr(tag, attr))
+                .filter_map(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .map(|dt| dt.timestamp().max(0) as u64)
+                .max()
+                .unwrap_or_else(|| {
+                    fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                });
+            let canonical = fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .into_owned();
+            by_path
+                .entry(canonical)
+                .and_modify(|prev| *prev = (*prev).max(ts))
+                .or_insert(ts);
+        }
+        self.recent_projects = by_path
+            .into_iter()
+            .map(|(path, last_opened_unix)| RecentProject {
+                path,
+                last_opened_unix,
+            })
+            .collect();
+        self.sort_and_trim_recent_projects();
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -624,6 +744,60 @@ fn split_qsettings_list(val: &str) -> Vec<String> {
         .collect()
 }
 
+fn extract_xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut search = tag;
+    while let Some(pos) = search.find(name) {
+        let before_ok = pos == 0 || search.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after = &search[pos + name.len()..];
+        if before_ok {
+            if let Some(rest) = after.strip_prefix("=\"") {
+                return rest.split('"').next();
+            }
+            if let Some(rest) = after.strip_prefix("='") {
+                return rest.split('\'').next();
+            }
+        }
+        search = after;
+    }
+    None
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +820,76 @@ mod tests {
         assert_eq!(s.driver_config("Dummy").buffer_size, 256);
         assert_eq!(s.driver_config("Dummy").sample_rate, 48000);
         assert_eq!(s.paths_vst3, vec!["/a/vst3", "/b/vst3"]);
+    }
+
+    #[test]
+    fn test_recent_projects_order_dedup_and_autosave_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("alpha.carxp");
+        let b = dir.path().join("beta.carxp");
+        let auto_dir = dir.path().join(".autosaves").join("alpha");
+        fs::create_dir_all(&auto_dir).unwrap();
+        let auto = auto_dir.join("autosave-1.carxp");
+        fs::write(&a, "<CARLA-PROJECT/>").unwrap();
+        fs::write(&b, "<CARLA-PROJECT/>").unwrap();
+        fs::write(&auto, "<CARLA-PROJECT/>").unwrap();
+
+        let mut s = FrancaSettings::default();
+        s.record_recent_project(&a, 100);
+        s.record_recent_project(&b, 200);
+        s.record_recent_project(&auto, 300); // ignored
+        assert_eq!(s.recent_projects.len(), 2);
+        assert!(s.recent_projects[0].path.ends_with("beta.carxp"));
+        assert!(s.recent_projects[1].path.ends_with("alpha.carxp"));
+
+        // Re-opening alpha promotes it to top without duplicating
+        s.record_recent_project(&a, 400);
+        assert_eq!(s.recent_projects.len(), 2);
+        assert!(s.recent_projects[0].path.ends_with("alpha.carxp"));
+        assert_eq!(s.recent_projects[0].last_opened_unix, 400);
+
+        let a_path = s.recent_projects[0].path.clone();
+        s.remove_recent_project(&a_path);
+        assert_eq!(s.recent_projects.len(), 1);
+        s.clear_recent_projects();
+        assert!(s.recent_projects.is_empty());
+        assert!(s.recent_projects_seeded);
+    }
+
+    #[test]
+    fn test_seed_recent_projects_from_xbel() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("My Song & Mix.carxp");
+        let p2 = dir.path().join("synth.carxp");
+        fs::write(&p1, "<CARLA-PROJECT/>").unwrap();
+        fs::write(&p2, "<CARLA-PROJECT/>").unwrap();
+
+        let xbel = dir.path().join("recently-used.xbel");
+        let p1_uri = p1
+            .to_string_lossy()
+            .replace(' ', "%20")
+            .replace('&', "&amp;");
+        let p2_uri = p2.to_string_lossy();
+        let xml = format!(
+            concat!(
+                "<xbel version=\"1.0\">\n",
+                "  <bookmark added=\"2026-11-20T10:00:00Z\" href=\"file://{p1}\" modified=\"2026-11-25T15:20:00Z\" visited=\"2026-12-26T14:11:01Z\"/>\n",
+                "  <bookmark added=\"2026-12-01T08:00:00Z\" href=\"file://{p2}\" modified=\"2026-12-10T18:42:32Z\" visited=\"2026-12-10T18:42:32Z\"/>\n",
+                "  <bookmark added=\"2026-12-26T15:00:00Z\" href=\"file:///nonexistent/deleted.carxp\" visited=\"2026-12-26T15:00:00Z\"/>\n",
+                "  <bookmark added=\"2026-12-26T15:00:00Z\" href=\"file:///tmp/readme.txt\" visited=\"2026-12-26T15:00:00Z\"/>\n",
+                "</xbel>\n"
+            ),
+            p1 = p1_uri,
+            p2 = p2_uri
+        );
+        fs::write(&xbel, xml).unwrap();
+
+        let mut s = FrancaSettings::default();
+        s.seed_recent_projects_from_xbel(&xbel);
+        assert!(s.recent_projects_seeded);
+        assert_eq!(s.recent_projects.len(), 2);
+        assert!(s.recent_projects[0].path.ends_with("My Song & Mix.carxp"));
+        assert!(s.recent_projects[1].path.ends_with("synth.carxp"));
+        assert!(s.recent_projects[0].last_opened_unix > s.recent_projects[1].last_opened_unix);
     }
 }

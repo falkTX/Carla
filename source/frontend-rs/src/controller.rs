@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Datelike, Local};
 use serde::Serialize;
 
 use crate::discovery::{DiscoveryOptions, DiscoveryRunner, PluginDatabase};
@@ -174,6 +175,7 @@ pub struct PendingUiSignals {
     pub logs_dirty: bool,
     pub files_dirty: bool,
     pub discovery_dirty: bool,
+    pub recent_projects_dirty: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -197,6 +199,7 @@ pub struct FrancaCore {
 
     pub epoch: Instant,
     pub last_slow_poll: Instant,
+    pub last_discovery_poll: Instant,
     pub engine_running: bool,
     pub running_driver_name: String,
     pub process_mode: i32,
@@ -314,6 +317,7 @@ impl FrancaCore {
             discovery_runner: None,
             epoch: Instant::now(),
             last_slow_poll: Instant::now(),
+            last_discovery_poll: Instant::now(),
             engine_running: false,
             running_driver_name: String::new(),
             buffer_size: 512,
@@ -448,7 +452,9 @@ impl FrancaCore {
             self.project_filename = if rec.project_path.is_empty() {
                 None
             } else {
-                Some(PathBuf::from(&rec.project_path))
+                let p = PathBuf::from(&rec.project_path);
+                self.record_recent_project(&p);
+                Some(p)
             };
             self.project_dirty = true;
             match record_autosave_manifest(
@@ -603,7 +609,10 @@ impl FrancaCore {
                 finished = runner.finished;
                 cancelled = runner.cancelled;
             }
-            self.pending.discovery_dirty = true;
+            if finished || cancelled || self.last_discovery_poll.elapsed() >= Duration::from_millis(100) {
+                self.last_discovery_poll = Instant::now();
+                self.pending.discovery_dirty = true;
+            }
             if finished {
                 if let Some(runner) = self.discovery_runner.take() {
                     if !cancelled {
@@ -626,17 +635,40 @@ impl FrancaCore {
         if self.engine_running {
             if let Some(ref host) = self.host {
                 for slot in &mut self.slots {
-                    slot.update_peaks(host, now_secs);
+                    if !slot.is_standalone_node() {
+                        slot.update_peaks(host, now_secs);
+                    }
                 }
-                if let Some(&first_pid) = self.selected_patchbay_plugins.first() {
-                    self.canvas_peak_in
-                        .update_channel(0, host.get_input_peak_value(first_pid, true), now_secs);
-                    self.canvas_peak_in
-                        .update_channel(1, host.get_input_peak_value(first_pid, false), now_secs);
-                    self.canvas_peak_out
-                        .update_channel(0, host.get_output_peak_value(first_pid, true), now_secs);
-                    self.canvas_peak_out
-                        .update_channel(1, host.get_output_peak_value(first_pid, false), now_secs);
+                if self.settings.show_meters {
+                    if let Some(&first_pid) = self.selected_patchbay_plugins.first() {
+                        if let Some(slot) = self.slots.get(first_pid as usize) {
+                            if !slot.is_standalone_node() {
+                                self.canvas_peak_in = slot.peak_in.clone();
+                                self.canvas_peak_out = slot.peak_out.clone();
+                            } else {
+                                self.canvas_peak_in.update_channel(
+                                    0,
+                                    host.get_input_peak_value(first_pid, true),
+                                    now_secs,
+                                );
+                                self.canvas_peak_in.update_channel(
+                                    1,
+                                    host.get_input_peak_value(first_pid, false),
+                                    now_secs,
+                                );
+                                self.canvas_peak_out.update_channel(
+                                    0,
+                                    host.get_output_peak_value(first_pid, true),
+                                    now_secs,
+                                );
+                                self.canvas_peak_out.update_channel(
+                                    1,
+                                    host.get_output_peak_value(first_pid, false),
+                                    now_secs,
+                                );
+                            }
+                        }
+                    }
                 }
                 self.transport_info = host.get_transport_info();
                 if self.last_slow_poll.elapsed() >= Duration::from_millis(250) {
@@ -1156,6 +1188,7 @@ impl FrancaCore {
             if let Some(ref srv) = self.ipc_server {
                 srv.update_registered_project(CARLA_VERSION_STRING, &path_str);
             }
+            self.record_recent_project(path);
             self.pending.rack_dirty = true;
             self.pending.patchbay_dirty = true;
         }
@@ -1264,10 +1297,109 @@ impl FrancaCore {
             self.autosave_failed = false;
             self.last_autosave = Instant::now();
             mark_session_clean();
+            self.record_recent_project(path);
             logging::log_ui(&format!("Saved project: {s}"));
             return true;
         }
         false
+    }
+
+    pub fn record_recent_project(&mut self, path: &Path) {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let prev = self.settings.recent_projects.clone();
+        self.settings.record_recent_project(path, now_unix);
+        if self.settings.recent_projects != prev {
+            let _ = self.settings.save();
+            self.pending.recent_projects_dirty = true;
+        }
+    }
+
+    pub fn remove_recent_project(&mut self, path: &str) {
+        self.settings.remove_recent_project(path);
+        let _ = self.settings.save();
+        self.pending.recent_projects_dirty = true;
+    }
+
+    pub fn clear_recent_projects(&mut self) {
+        self.settings.clear_recent_projects();
+        let _ = self.settings.save();
+        self.pending.recent_projects_dirty = true;
+    }
+
+    pub fn open_recent_project(&mut self, path: &Path) -> bool {
+        if !path.is_file() {
+            self.pending.recent_projects_dirty = true;
+            self.pending.alerts.push((
+                "Project Not Found".into(),
+                format!("The project file no longer exists on disk:\n{}", path.display()),
+            ));
+            return false;
+        }
+        self.load_project(path)
+    }
+
+    pub fn recent_projects_json(&self) -> String {
+        #[derive(Serialize)]
+        struct RecentProjectDto {
+            name: String,
+            filename: String,
+            path: String,
+            dir_display: String,
+            time_display: String,
+            tooltip_time: String,
+            exists: bool,
+        }
+
+        let home = dirs_home().to_string_lossy().into_owned();
+        let now = Local::now();
+        let items: Vec<RecentProjectDto> = self
+            .settings
+            .recent_projects
+            .iter()
+            .map(|entry| {
+                let p = Path::new(&entry.path);
+                let filename = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&entry.path)
+                    .to_string();
+                let name = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&filename)
+                    .to_string();
+                let parent_raw = p
+                    .parent()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let dir_display = if !home.is_empty() && parent_raw == home {
+                    "~".to_string()
+                } else if !home.is_empty()
+                    && parent_raw.starts_with(&home)
+                    && parent_raw.as_bytes().get(home.len()) == Some(&b'/')
+                {
+                    format!("~{}", &parent_raw[home.len()..])
+                } else {
+                    parent_raw
+                };
+                let (time_display, tooltip_time) =
+                    format_recent_timestamp(entry.last_opened_unix, now);
+                RecentProjectDto {
+                    name,
+                    filename,
+                    path: entry.path.clone(),
+                    dir_display,
+                    time_display,
+                    tooltip_time,
+                    exists: p.is_file(),
+                }
+            })
+            .collect();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
     }
 
     // --- Plugin actions with EditHistory ---
@@ -2305,60 +2437,150 @@ impl FrancaCore {
         serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())
     }
 
-    pub fn meters_json(&self) -> String {
+    /// Packed flat meter values for zero-JSON 50 Hz QML updates.
+    /// Layout: `[canvas(5), slot_0(5), slot_1(5), ...]` where each 5-tuple is
+    /// `[in_l, in_r, out_l, out_r, flags_bitmask]` (bits: 1=inL, 2=inR, 4=outL, 8=outR, 16=clipWarn).
+    pub fn meter_values_flat(&self) -> Vec<f32> {
         let now = monotonic_secs(self.epoch);
-        #[derive(Serialize)]
-        struct MeterItem {
-            in_l: f32,
-            in_r: f32,
-            in_clip_l: bool,
-            in_clip_r: bool,
-            out_l: f32,
-            out_r: f32,
-            out_clip_l: bool,
-            out_clip_r: bool,
+
+        #[inline]
+        fn quant(v: f32) -> f32 {
+            (v.clamp(0.0, 1.0) * 200.0).round() * 0.005
+        }
+
+        #[inline]
+        fn push_entry(
+            out: &mut Vec<f32>,
+            peak_in: &PeakMeterState,
+            peak_out: &PeakMeterState,
             clip_warning: bool,
+            now: f64,
+        ) {
+            let mut flags: u32 = 0;
+            if peak_in.is_channel_clipping(0, now) { flags |= 1; }
+            if peak_in.is_channel_clipping(1, now) { flags |= 2; }
+            if peak_out.is_channel_clipping(0, now) { flags |= 4; }
+            if peak_out.is_channel_clipping(1, now) { flags |= 8; }
+            if clip_warning { flags |= 16; }
+            out.push(quant(peak_in.smoothed[0]));
+            out.push(quant(peak_in.smoothed[1]));
+            out.push(quant(peak_out.smoothed[0]));
+            out.push(quant(peak_out.smoothed[1]));
+            out.push(flags as f32);
         }
-        #[derive(Serialize)]
-        struct MetersPayload {
-            slots: Vec<MeterItem>,
-            canvas: MeterItem,
-            canvas_notes: Vec<u8>,
+
+        let mut out = Vec::with_capacity(5 + self.slots.len() * 5);
+        push_entry(&mut out, &self.canvas_peak_in, &self.canvas_peak_out, false, now);
+        for s in &self.slots {
+            if s.is_standalone_node() {
+                continue;
+            }
+            push_entry(&mut out, &s.peak_in, &s.peak_out, s.clip_warning.is_active(), now);
         }
-        let q = |v: f32| (v * 200.0).round() * 0.005;
-        let slots: Vec<MeterItem> = self
-            .slots
-            .iter()
-            .filter(|s| !s.is_standalone_node())
-            .map(|s| MeterItem {
-                in_l: q(s.peak_in.smoothed[0]),
-                in_r: q(s.peak_in.smoothed[1]),
-                in_clip_l: s.peak_in.is_channel_clipping(0, now),
-                in_clip_r: s.peak_in.is_channel_clipping(1, now),
-                out_l: q(s.peak_out.smoothed[0]),
-                out_r: q(s.peak_out.smoothed[1]),
-                out_clip_l: s.peak_out.is_channel_clipping(0, now),
-                out_clip_r: s.peak_out.is_channel_clipping(1, now),
-                clip_warning: s.clip_warning.is_active(),
-            })
-            .collect();
-        let canvas = MeterItem {
-            in_l: q(self.canvas_peak_in.smoothed[0]),
-            in_r: q(self.canvas_peak_in.smoothed[1]),
-            in_clip_l: self.canvas_peak_in.is_channel_clipping(0, now),
-            in_clip_r: self.canvas_peak_in.is_channel_clipping(1, now),
-            out_l: q(self.canvas_peak_out.smoothed[0]),
-            out_r: q(self.canvas_peak_out.smoothed[1]),
-            out_clip_l: self.canvas_peak_out.is_channel_clipping(0, now),
-            out_clip_r: self.canvas_peak_out.is_channel_clipping(1, now),
-            clip_warning: false,
-        };
-        let payload = MetersPayload {
-            slots,
-            canvas,
-            canvas_notes: self.canvas_active_notes.iter().copied().collect(),
-        };
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
+        out
+    }
+
+    pub fn canvas_notes_vec(&self) -> Vec<i32> {
+        if self.canvas_active_notes.is_empty() {
+            return Vec::new();
+        }
+        let mut notes: Vec<i32> = self.canvas_active_notes.iter().map(|&n| n as i32).collect();
+        if notes.len() > 1 {
+            notes.sort_unstable();
+        }
+        notes
+    }
+
+    pub fn meters_json(&self) -> String {
+        use std::fmt::Write;
+        let now = monotonic_secs(self.epoch);
+
+        #[inline]
+        fn push_level(out: &mut String, v: f32) {
+            let mill = ((v.clamp(0.0, 1.0) * 200.0).round() as u32) * 5;
+            if mill == 0 {
+                out.push('0');
+            } else if mill >= 1000 {
+                out.push('1');
+            } else {
+                let d1 = (b'0' + (mill / 100) as u8) as char;
+                let d2 = (b'0' + ((mill / 10) % 10) as u8) as char;
+                let d3 = (b'0' + (mill % 10) as u8) as char;
+                out.push_str("0.");
+                out.push(d1);
+                if d3 != '0' {
+                    out.push(d2);
+                    out.push(d3);
+                } else if d2 != '0' {
+                    out.push(d2);
+                }
+            }
+        }
+
+        #[inline]
+        fn push_bool(out: &mut String, b: bool) {
+            out.push_str(if b { "true" } else { "false" });
+        }
+
+        #[inline]
+        fn push_item(
+            out: &mut String,
+            peak_in: &PeakMeterState,
+            peak_out: &PeakMeterState,
+            clip_warning: bool,
+            now: f64,
+        ) {
+            out.push_str("{\"in_l\":");
+            push_level(out, peak_in.smoothed[0]);
+            out.push_str(",\"in_r\":");
+            push_level(out, peak_in.smoothed[1]);
+            out.push_str(",\"in_clip_l\":");
+            push_bool(out, peak_in.is_channel_clipping(0, now));
+            out.push_str(",\"in_clip_r\":");
+            push_bool(out, peak_in.is_channel_clipping(1, now));
+            out.push_str(",\"out_l\":");
+            push_level(out, peak_out.smoothed[0]);
+            out.push_str(",\"out_r\":");
+            push_level(out, peak_out.smoothed[1]);
+            out.push_str(",\"out_clip_l\":");
+            push_bool(out, peak_out.is_channel_clipping(0, now));
+            out.push_str(",\"out_clip_r\":");
+            push_bool(out, peak_out.is_channel_clipping(1, now));
+            out.push_str(",\"clip_warning\":");
+            push_bool(out, clip_warning);
+            out.push('}');
+        }
+
+        let mut out = String::with_capacity(192 + self.slots.len() * 144);
+        out.push_str("{\"slots\":[");
+        let mut first = true;
+        for s in &self.slots {
+            if s.is_standalone_node() {
+                continue;
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            push_item(&mut out, &s.peak_in, &s.peak_out, s.clip_warning.is_active(), now);
+        }
+        out.push_str("],\"canvas\":");
+        push_item(&mut out, &self.canvas_peak_in, &self.canvas_peak_out, false, now);
+        out.push_str(",\"canvas_notes\":[");
+        if !self.canvas_active_notes.is_empty() {
+            let mut notes: Vec<u8> = self.canvas_active_notes.iter().copied().collect();
+            if notes.len() > 1 {
+                notes.sort_unstable();
+            }
+            for (i, n) in notes.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{n}");
+            }
+        }
+        out.push_str("]}");
+        out
     }
 
     pub fn patchbay_json(&self) -> String {
@@ -2541,6 +2763,10 @@ impl FrancaCore {
         let midi = host.get_midi_port_count_info(plugin_id);
         let pc = host.get_parameter_count_info(plugin_id);
 
+        let mut active_notes: Vec<u8> = slot.active_notes.iter().copied().collect();
+        if active_notes.len() > 1 {
+            active_notes.sort_unstable();
+        }
         let dto = EditDto {
             plugin_id,
             name: slot.info.name.clone(),
@@ -2574,7 +2800,79 @@ impl FrancaCore {
             midi_programs,
             current_midi_program: host.get_current_midi_program_index(plugin_id),
             params,
-            active_notes: slot.active_notes.iter().copied().collect(),
+            active_notes,
+        };
+        serde_json::to_string(&dto).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Lightweight dynamic-only refresh for `PluginEditWindow`'s 4 Hz poll timer.
+    /// Avoids re-fetching static parameter info, ranges, scale points, and program names.
+    pub fn plugin_edit_values_json(&self, plugin_id: u32) -> String {
+        let Some(ref host) = self.host else {
+            return "{}".into();
+        };
+        let Some(slot) = self.slots.get(plugin_id as usize) else {
+            return "{}".into();
+        };
+        #[derive(Serialize)]
+        struct ParamValDto {
+            index: u32,
+            value: f32,
+            custom_text: String,
+        }
+        #[derive(Serialize)]
+        struct EditValuesDto {
+            plugin_id: u32,
+            active: bool,
+            drywet: f32,
+            volume: f32,
+            balance_left: f32,
+            balance_right: f32,
+            panning: f32,
+            ctrl_channel: i8,
+            latency: u32,
+            current_program: i32,
+            current_midi_program: i32,
+            params: Vec<ParamValDto>,
+            active_notes: Vec<u8>,
+        }
+        let count = host.get_parameter_count(plugin_id).min(512);
+        let mut params = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let data = host.get_parameter_data(plugin_id, i);
+            if (data.hints & PARAMETER_IS_ENABLED) == 0 {
+                continue;
+            }
+            let value = host.get_current_parameter_value(plugin_id, i);
+            let custom_text = if (data.hints & PARAMETER_USES_CUSTOM_TEXT) != 0 {
+                host.get_parameter_text(plugin_id, i)
+            } else {
+                String::new()
+            };
+            params.push(ParamValDto {
+                index: i,
+                value,
+                custom_text,
+            });
+        }
+        let mut active_notes: Vec<u8> = slot.active_notes.iter().copied().collect();
+        if active_notes.len() > 1 {
+            active_notes.sort_unstable();
+        }
+        let dto = EditValuesDto {
+            plugin_id,
+            active: slot.active,
+            drywet: host.get_internal_parameter_value(plugin_id, PARAMETER_DRYWET),
+            volume: host.get_internal_parameter_value(plugin_id, PARAMETER_VOLUME),
+            balance_left: host.get_internal_parameter_value(plugin_id, PARAMETER_BALANCE_LEFT),
+            balance_right: host.get_internal_parameter_value(plugin_id, PARAMETER_BALANCE_RIGHT),
+            panning: host.get_internal_parameter_value(plugin_id, PARAMETER_PANNING),
+            ctrl_channel: host.get_internal_parameter_value(plugin_id, PARAMETER_CTRL_CHANNEL) as i8,
+            latency: host.get_plugin_latency(plugin_id),
+            current_program: host.get_current_program_index(plugin_id),
+            current_midi_program: host.get_current_midi_program_index(plugin_id),
+            params,
+            active_notes,
         };
         serde_json::to_string(&dto).unwrap_or_else(|_| "{}".into())
     }
@@ -2637,29 +2935,27 @@ impl FrancaCore {
             })
             .collect();
 
-        filtered.sort_by_cached_key(|a| {
-            match sort_col {
-                1 => plugin_type_label(a.ptype).to_string(),
-                2 => category_label(a.category).to_string(),
-                3 => a.maker.to_lowercase(),
-                _ => a.name.to_lowercase(),
-            }
+        filtered.sort_by(|a, b| {
+            let ord = match sort_col {
+                1 => plugin_type_label(a.ptype).cmp(plugin_type_label(b.ptype)),
+                2 => category_label(a.category).cmp(category_label(b.category)),
+                3 => crate::discovery::cmp_ascii_ignore_case(&a.maker, &b.maker),
+                _ => crate::discovery::cmp_ascii_ignore_case(&a.name, &b.name),
+            };
+            if sort_asc { ord } else { ord.reverse() }
         });
-        if !sort_asc {
-            filtered.reverse();
-        }
 
         #[derive(Serialize)]
-        struct ItemDto {
+        struct ItemDto<'a> {
             key: String,
             favorite: bool,
-            name: String,
-            format: String,
-            build: String,
-            category: String,
-            maker: String,
-            label: String,
-            filename: String,
+            name: &'a str,
+            format: &'static str,
+            build: &'static str,
+            category: &'static str,
+            maker: &'a str,
+            label: &'a str,
+            filename: &'a str,
             audio_ins: u32,
             audio_outs: u32,
             midi_ins: u32,
@@ -2668,24 +2964,24 @@ impl FrancaCore {
             param_outs: u32,
         }
         #[derive(Serialize)]
-        struct RespDto {
+        struct RespDto<'a> {
             total_count: usize,
-            items: Vec<ItemDto>,
+            items: Vec<ItemDto<'a>>,
         }
-        let items: Vec<ItemDto> = filtered
+        let items: Vec<ItemDto<'_>> = filtered
             .into_iter()
             .map(|p| {
                 let key = p.unique_key();
                 ItemDto {
-                    favorite: self.settings.favorite_plugins.contains(&key),
+                    favorite: favorites_only || self.settings.favorite_plugins.contains(&key),
                     key,
-                    name: p.name.clone(),
-                    format: plugin_type_label(p.ptype).to_string(),
-                    build: binary_type_label(p.build).to_string(),
-                    category: category_label(p.category).to_string(),
-                    maker: p.maker.clone(),
-                    label: p.label.clone(),
-                    filename: p.filename.clone(),
+                    name: &p.name,
+                    format: plugin_type_label(p.ptype),
+                    build: binary_type_label(p.build),
+                    category: category_label(p.category),
+                    maker: &p.maker,
+                    label: &p.label,
+                    filename: &p.filename,
                     audio_ins: p.audio_ins,
                     audio_outs: p.audio_outs,
                     midi_ins: p.midi_ins,
@@ -2793,8 +3089,8 @@ impl FrancaCore {
                 }
             }
         }
-        dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        dirs.sort_by(|a, b| crate::discovery::cmp_ascii_ignore_case(&a.name, &b.name));
+        files.sort_by(|a, b| crate::discovery::cmp_ascii_ignore_case(&a.name, &b.name));
         dirs.extend(files);
 
         let dto = FilesDto {
@@ -3525,6 +3821,34 @@ impl FrancaCore {
     }
 }
 
+fn format_recent_timestamp(unix_secs: u64, now: DateTime<Local>) -> (String, String) {
+    if unix_secs == 0 {
+        return (String::new(), String::new());
+    }
+    let Some(dt_utc) = chrono::DateTime::from_timestamp(unix_secs as i64, 0) else {
+        return (String::new(), String::new());
+    };
+    let dt = dt_utc.with_timezone(&Local);
+    let tooltip = dt.format("%Y-%m-%d %H:%M").to_string();
+    let diff_secs = now.timestamp() - dt.timestamp();
+    let display = if dt.date_naive() == now.date_naive() {
+        if (0..60).contains(&diff_secs) {
+            "Just now".to_string()
+        } else if (60..3600).contains(&diff_secs) {
+            format!("{} min ago", diff_secs / 60)
+        } else {
+            format!("Today, {}", dt.format("%H:%M"))
+        }
+    } else if now.date_naive().pred_opt() == Some(dt.date_naive()) {
+        format!("Yesterday, {}", dt.format("%H:%M"))
+    } else if dt.year() == now.year() {
+        dt.format("%b %-d").to_string()
+    } else {
+        dt.format("%b %-d, %Y").to_string()
+    };
+    (display, tooltip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3543,6 +3867,7 @@ mod tests {
             discovery_runner: None,
             epoch: now,
             last_slow_poll: now,
+            last_discovery_poll: now,
             engine_running: false,
             running_driver_name: String::new(),
             process_mode: ENGINE_PROCESS_MODE_CONTINUOUS_RACK,
@@ -3780,5 +4105,31 @@ mod tests {
         assert!(!core.engine_running);
         assert!(!core.nsm_active);
         assert!(core.slots.is_empty());
+    }
+
+    #[test]
+    fn recent_projects_json_preserves_chronological_order_and_formats_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("rhode.carxp");
+        let older = dir.path().join("mackie.carxp");
+        fs::write(&newer, "<CARLA-PROJECT/>").unwrap();
+        fs::write(&older, "<CARLA-PROJECT/>").unwrap();
+
+        let now = Local::now();
+        let now_u = now.timestamp().max(0) as u64;
+        let mut core = make_test_core();
+        core.settings.record_recent_project(&older, now_u.saturating_sub(86400 * 5));
+        core.settings.record_recent_project(&newer, now_u.saturating_sub(20));
+
+        let parsed: serde_json::Value = serde_json::from_str(&core.recent_projects_json()).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["name"], "rhode");
+        assert_eq!(arr[0]["filename"], "rhode.carxp");
+        assert_eq!(arr[0]["exists"], true);
+        assert_eq!(arr[0]["time_display"], "Just now");
+        assert_eq!(arr[1]["name"], "mackie");
+        assert_eq!(arr[1]["exists"], true);
+        assert!(!arr[1]["time_display"].as_str().unwrap().is_empty());
     }
 }

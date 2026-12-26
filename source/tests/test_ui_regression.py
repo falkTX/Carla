@@ -178,6 +178,19 @@ class UiLayoutRegressionContractTests(unittest.TestCase):
         # 628ee2ec0: PeakMeter uses Rectangle bars, not expensive per-frame Canvas repaints
         self.assertNotIn("Canvas {", pm_qml, "PeakMeter should use Rectangle bars instead of Canvas")
 
+    def test_start_page_recent_projects_and_file_menu(self):
+        rack_qml = (QML_DIR / "RackView.qml").read_text(encoding="utf-8")
+        self.assertIn("recent_projects_json", rack_qml)
+        self.assertIn('qsTr("Recent Projects")', rack_qml)
+        self.assertIn("remove_recent_project", rack_qml)
+        self.assertIn("clear_recent_projects", rack_qml)
+        self.assertIn("Text.ElideMiddle", rack_qml)
+
+        main_qml = (QML_DIR / "Main.qml").read_text(encoding="utf-8")
+        self.assertIn('qsTr("Open &Recent")', main_qml)
+        self.assertIn("open_recent_project", main_qml)
+        self.assertIn("recentMenu.insertItem(", main_qml)
+
 
 class BackendSafetyContractTests(unittest.TestCase):
     """Source-level regression guards for OS/plugin-specific C++ backend fixes."""

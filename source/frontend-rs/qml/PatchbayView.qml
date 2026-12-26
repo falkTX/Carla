@@ -180,8 +180,35 @@ ColumnLayout {
         return true;
     }
 
+    readonly property bool useFlatMeters: controller.meter_values !== undefined
+
     function parseMeters() {
         if (!root.visible || (!root.controller.show_meters && !root.controller.show_keyboard)) {
+            return;
+        }
+        if (root.useFlatMeters) {
+            if (root.controller.show_meters) {
+                var mv = controller.meter_values;
+                if (mv && mv.length >= 5) {
+                    var fl = mv[4] | 0;
+                    canvasMeters = {
+                        in_l: mv[0],
+                        in_r: mv[1],
+                        out_l: mv[2],
+                        out_r: mv[3],
+                        in_clip_l: (fl & 1) !== 0,
+                        in_clip_r: (fl & 2) !== 0,
+                        out_clip_l: (fl & 4) !== 0,
+                        out_clip_r: (fl & 8) !== 0
+                    };
+                }
+            }
+            if (root.controller.show_keyboard) {
+                var nextList = controller.canvas_notes_list || [];
+                if (!arraysEqual(canvasNotes, nextList)) {
+                    canvasNotes = nextList;
+                }
+            }
             return;
         }
         try {
@@ -359,7 +386,9 @@ ColumnLayout {
         function onProject_pathChanged() { root.switchViewport(); }
         function onExternal_patchbayChanged() { root.switchViewport(); }
         function onPatchbay_jsonChanged() { root.parseScene(); }
-        function onMeters_jsonChanged() { root.parseMeters(); }
+        function onMeters_jsonChanged() { if (!root.useFlatMeters) root.parseMeters(); }
+        function onMeter_valuesChanged() { if (root.visible && root.controller.show_meters) root.parseMeters(); }
+        function onCanvas_notes_listChanged() { if (root.visible && root.controller.show_keyboard) root.parseMeters(); }
         function onShow_metersChanged() { if (root.controller.show_meters) root.parseMeters(); }
         function onShow_keyboardChanged() { if (root.controller.show_keyboard) root.parseMeters(); }
         function onFocus_patchbay_requested() { root.focusSelected(); }
@@ -492,17 +521,22 @@ ColumnLayout {
             onWidthChanged: requestPaint()
             onHeightChanged: requestPaint()
 
-            function drawCable(ctx, p1, p2, useBezier, color, lineW) {
-                var s1 = root.sceneToScreen(p1.x, p1.y);
-                var s2 = root.sceneToScreen(p2.x, p2.y);
+            property var fittedTextCache: ({})
+            property int fittedTextCacheSize: 0
+
+            function drawCableCoords(ctx, x1, y1, x2, y2, useBezier, color, lineW, halfW, halfH, z, px, py) {
+                var s1x = (x1 - px) * z + halfW;
+                var s1y = (y1 - py) * z + halfH;
+                var s2x = (x2 - px) * z + halfW;
+                var s2y = (y2 - py) * z + halfH;
                 ctx.beginPath();
-                ctx.moveTo(s1.x, s1.y);
+                ctx.moveTo(s1x, s1y);
                 if (useBezier) {
-                    var dx = Math.abs(p2.x - p1.x);
-                    var off = Math.max(36, Math.min(240, dx * 0.5)) * root.zoom;
-                    ctx.bezierCurveTo(s1.x + off, s1.y, s2.x - off, s2.y, s2.x, s2.y);
+                    var dx = Math.abs(x2 - x1);
+                    var off = Math.max(36, Math.min(240, dx * 0.5)) * z;
+                    ctx.bezierCurveTo(s1x + off, s1y, s2x - off, s2y, s2x, s2y);
                 } else {
-                    ctx.lineTo(s2.x, s2.y);
+                    ctx.lineTo(s2x, s2y);
                 }
                 ctx.strokeStyle = color;
                 ctx.lineWidth = lineW;
@@ -513,12 +547,33 @@ ColumnLayout {
                 if (maxW <= 4) return;
                 ctx.textAlign = align;
                 ctx.textBaseline = "middle";
-                if (ctx.measureText(text).width > maxW) {
-                    let end = text.length;
-                    while (end && ctx.measureText(text.slice(0, end) + "…").width > maxW) --end;
-                    text = text.slice(0, end) + "…";
+                var key = ctx.font + "|" + Math.round(maxW) + "|" + text;
+                var cached = fittedTextCache[key];
+                if (cached !== undefined) {
+                    ctx.fillText(cached, x, y);
+                    return;
                 }
-                ctx.fillText(text, x, y);
+                var out = text;
+                if (ctx.measureText(text).width > maxW) {
+                    var lo = 0;
+                    var hi = text.length;
+                    while (lo < hi) {
+                        var mid = (lo + hi + 1) >> 1;
+                        if (ctx.measureText(text.slice(0, mid) + "…").width <= maxW) {
+                            lo = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    out = text.slice(0, lo) + "…";
+                }
+                if (fittedTextCacheSize > 1024) {
+                    fittedTextCache = {};
+                    fittedTextCacheSize = 0;
+                }
+                fittedTextCache[key] = out;
+                fittedTextCacheSize++;
+                ctx.fillText(out, x, y);
             }
 
             onPaint: {
@@ -531,25 +586,33 @@ ColumnLayout {
                 ctx.fillStyle = Qt.darker(Kirigami.Theme.backgroundColor, 1.15);
                 ctx.fillRect(0, 0, w, h);
 
-                // Subtle grid
-                var gridStep = 32 * root.zoom;
+                const z = root.zoom;
+                const panX = root.panX;
+                const panY = root.panY;
+                const halfW = w * 0.5;
+                const halfH = h * 0.5;
+                const viewLeft = panX - halfW / z;
+                const viewRight = panX + halfW / z;
+                const viewTop = panY - halfH / z;
+                const viewBottom = panY + halfH / z;
+
+                // Subtle grid (zero per-line object allocations)
+                var gridStep = 32 * z;
                 if (gridStep >= 10) {
-                    var tl = root.screenToScene(0, 0);
-                    var br = root.screenToScene(w, h);
-                    var gx0 = Math.floor(tl.x / 32);
-                    var gx1 = Math.ceil(br.x / 32);
-                    var gy0 = Math.floor(tl.y / 32);
-                    var gy1 = Math.ceil(br.y / 32);
+                    var gx0 = Math.floor(viewLeft / 32);
+                    var gx1 = Math.ceil(viewRight / 32);
+                    var gy0 = Math.floor(viewTop / 32);
+                    var gy1 = Math.ceil(viewBottom / 32);
                     ctx.strokeStyle = Qt.alpha(Kirigami.Theme.textColor, 0.06);
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     for (var gx = gx0; gx <= gx1; gx++) {
-                        var sx = root.sceneToScreen(gx * 32, 0).x;
+                        var sx = (gx * 32 - panX) * z + halfW;
                         ctx.moveTo(sx, 0);
                         ctx.lineTo(sx, h);
                     }
                     for (var gy = gy0; gy <= gy1; gy++) {
-                        var sy = root.sceneToScreen(0, gy * 32).y;
+                        var sy = (gy * 32 - panY) * z + halfH;
                         ctx.moveTo(0, sy);
                         ctx.lineTo(w, sy);
                     }
@@ -560,17 +623,16 @@ ColumnLayout {
                 if (!data) return;
 
                 // Canvas boundary
-                var c0 = root.sceneToScreen(0, 0);
-                var c1 = root.sceneToScreen(data.canvas_width || 3100, data.canvas_height || 2400);
+                var c0x = (0 - panX) * z + halfW;
+                var c0y = (0 - panY) * z + halfH;
+                var c1x = ((data.canvas_width || 3100) - panX) * z + halfW;
+                var c1y = ((data.canvas_height || 2400) - panY) * z + halfH;
                 ctx.strokeStyle = Qt.alpha(Kirigami.Theme.textColor, 0.18);
                 ctx.lineWidth = 1;
-                ctx.strokeRect(c0.x, c0.y, c1.x - c0.x, c1.y - c0.y);
+                ctx.strokeRect(c0x, c0y, c1x - c0x, c1y - c0y);
 
                 // Draw boxes & ports in scene coordinate space so text scales identically with boxes at every zoom level
                 var boxes = data.boxes || [];
-                var z = root.zoom;
-                var visTL = root.screenToScene(0, 0);
-                var visBR = root.screenToScene(w, h);
                 var tip = 6.0;
                 var hdrH = 26.0;
                 var hdrFont = "bold " + Math.min(16, Math.round(Kirigami.Units.gridUnit * 0.76)) + "px " + Kirigami.Theme.defaultFont.family;
@@ -578,9 +640,9 @@ ColumnLayout {
                 var invZ = 1.0 / Math.max(0.05, z);
 
                 ctx.save();
-                ctx.translate(w * 0.5, h * 0.5);
+                ctx.translate(halfW, halfH);
                 ctx.scale(z, z);
-                ctx.translate(-root.panX, -root.panY);
+                ctx.translate(-panX, -panY);
 
                 for (var i = 0; i < boxes.length; i++) {
                     var b = boxes[i];
@@ -588,7 +650,7 @@ ColumnLayout {
                     var by = b.rect.y;
                     var bw = b.rect.w;
                     var bh = b.rect.h;
-                    if (bx + bw < visTL.x || by + bh < visTL.y || bx > visBR.x || by > visBR.y) continue;
+                    if (bx + bw < viewLeft || by + bh < viewTop || bx > viewRight || by > viewBottom) continue;
 
                     // Box body
                     ctx.fillStyle = Kirigami.Theme.backgroundColor;
@@ -699,27 +761,32 @@ ColumnLayout {
 
                 ctx.restore();
 
-                // Draw cables
+                // Draw cables (viewport-culled, zero temporary object allocations)
                 var conns = data.connections || [];
                 var useBez = !!data.use_bezier;
+                var cablePad = useBez ? 260 : 12;
                 for (var cIdx = 0; cIdx < conns.length; cIdx++) {
                     var c = conns[cIdx];
+                    var minX = Math.min(c.x1, c.x2) - cablePad;
+                    var maxX = Math.max(c.x1, c.x2) + cablePad;
+                    var minY = Math.min(c.y1, c.y2) - 12;
+                    var maxY = Math.max(c.y1, c.y2) + 12;
+                    if (maxX < viewLeft || minX > viewRight || maxY < viewTop || minY > viewBottom)
+                        continue;
                     var lw = c.selected ? Math.max(1.8, Math.min(5, 2.8 * z)) : Math.max(1.2, Math.min(4, 2.0 * z));
                     var col = c.selected ? Qt.lighter(c.color || "#60A5FA", 1.2) : (c.color || "#60A5FA");
-                    drawCable(ctx, { x: c.x1, y: c.y1 }, { x: c.x2, y: c.y2 }, useBez, col, lw);
+                    drawCableCoords(ctx, c.x1, c.y1, c.x2, c.y2, useBez, col, lw, halfW, halfH, z, panX, panY);
                 }
 
                 // Active port-drag cable preview
                 if (root.dragMode === "port" && root.dragSourcePort) {
                     var sp = root.dragSourcePort;
-                    var aPt = { x: sp.anchor_x, y: sp.anchor_y };
-                    var curPt = root.hoverPort
-                        ? { x: root.hoverPort.anchor_x, y: root.hoverPort.anchor_y }
-                        : { x: root.dragCurSceneX, y: root.dragCurSceneY };
+                    var curX = root.hoverPort ? root.hoverPort.anchor_x : root.dragCurSceneX;
+                    var curY = root.hoverPort ? root.hoverPort.anchor_y : root.dragCurSceneY;
                     if (sp.is_input) {
-                        drawCable(ctx, curPt, aPt, useBez, "#FACC15", 2.2);
+                        drawCableCoords(ctx, curX, curY, sp.anchor_x, sp.anchor_y, useBez, "#FACC15", 2.2, halfW, halfH, z, panX, panY);
                     } else {
-                        drawCable(ctx, aPt, curPt, useBez, "#FACC15", 2.2);
+                        drawCableCoords(ctx, sp.anchor_x, sp.anchor_y, curX, curY, useBez, "#FACC15", 2.2, halfW, halfH, z, panX, panY);
                     }
                 }
 
@@ -893,10 +960,49 @@ ColumnLayout {
                     } else if (root.dragMode === "boxes") {
                         var dx = sp.x - root.dragStartSceneX;
                         var dy = sp.y - root.dragStartSceneY;
-                        for (var k in root.boxOrigins) {
-                            var o = root.boxOrigins[k];
-                            root.controller.patchbay_move_box(o.group_id, o.split_part, o.x + dx, o.y + dy);
+                        // Mutate local sceneData directly during drag (0 FFI / 0 JSON round-trips per mouse move)
+                        var sd = root.sceneData;
+                        if (sd && sd.boxes) {
+                            var movedAnchors = {};
+                            for (var bi = 0; bi < sd.boxes.length; bi++) {
+                                var bx = sd.boxes[bi];
+                                var bkey = bx.group_id + ":" + bx.split_part;
+                                var orig = root.boxOrigins[bkey];
+                                if (!orig) continue;
+                                var nx = orig.x + dx;
+                                var ny = orig.y + dy;
+                                var ddx = nx - bx.rect.x;
+                                var ddy = ny - bx.rect.y;
+                                if (ddx === 0 && ddy === 0) continue;
+                                bx.rect.x = nx;
+                                bx.rect.y = ny;
+                                var ips = bx.in_ports || [];
+                                for (var pi = 0; pi < ips.length; pi++) {
+                                    ips[pi].rect.x += ddx;
+                                    ips[pi].rect.y += ddy;
+                                    ips[pi].anchor_x += ddx;
+                                    ips[pi].anchor_y += ddy;
+                                    movedAnchors[bx.group_id + ":" + ips[pi].port_id + ":1"] = ips[pi];
+                                }
+                                var ops = bx.out_ports || [];
+                                for (var po = 0; po < ops.length; po++) {
+                                    ops[po].rect.x += ddx;
+                                    ops[po].rect.y += ddy;
+                                    ops[po].anchor_x += ddx;
+                                    ops[po].anchor_y += ddy;
+                                    movedAnchors[bx.group_id + ":" + ops[po].port_id + ":0"] = ops[po];
+                                }
+                            }
+                            var cns = sd.connections || [];
+                            for (var ci = 0; ci < cns.length; ci++) {
+                                var cn = cns[ci];
+                                var outP = movedAnchors[cn.group_out + ":" + cn.port_out + ":0"];
+                                if (outP) { cn.x1 = outP.anchor_x; cn.y1 = outP.anchor_y; }
+                                var inP = movedAnchors[cn.group_in + ":" + cn.port_in + ":1"];
+                                if (inP) { cn.x2 = inP.anchor_x; cn.y2 = inP.anchor_y; }
+                            }
                         }
+                        pbCanvas.requestPaint();
                     } else if (root.dragMode === "port") {
                         var cand = root.hitPort(sp.x, sp.y);
                         root.hoverPort = (cand && root.portsCompatible(root.dragSourcePort, cand)) ? cand : null;
@@ -912,9 +1018,24 @@ ColumnLayout {
                     var sp = root.screenToScene(mouse.x, mouse.y);
 
                     if (mode === "boxes") {
+                        var dx = sp.x - root.dragStartSceneX;
+                        var dy = sp.y - root.dragStartSceneY;
+                        var moves = [];
                         var committed = {};
                         for (var k in root.boxOrigins) {
-                            var gid = root.boxOrigins[k].group_id;
+                            var o = root.boxOrigins[k];
+                            moves.push({
+                                group_id: o.group_id,
+                                split_part: o.split_part,
+                                x: o.x + dx,
+                                y: o.y + dy
+                            });
+                        }
+                        if (moves.length > 0) {
+                            root.controller.patchbay_move_boxes(JSON.stringify(moves));
+                        }
+                        for (var k2 in root.boxOrigins) {
+                            var gid = root.boxOrigins[k2].group_id;
                             if (!committed[gid]) {
                                 committed[gid] = true;
                                 root.controller.patchbay_commit_group_pos(gid);

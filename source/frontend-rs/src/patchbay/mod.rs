@@ -616,53 +616,72 @@ impl PatchbayState {
         }
     }
 
-    pub fn build_scene_dto(&self) -> PatchbaySceneDto {
-        let mut boxes = Vec::new();
-        let mut anchors: HashMap<(u32, u32, bool), (f32, f32)> = HashMap::new();
+    pub fn move_boxes_batch(&mut self, moves: &[(u32, u8, f32, f32)]) {
+        for &(group_id, split_part, x, y) in moves {
+            self.move_box(group_id, split_part, x, y);
+        }
+    }
 
-        let mut connected_ports: HashSet<(u32, u32, bool)> = HashSet::new();
+    pub fn build_scene_dto(&self) -> PatchbaySceneDto {
+        let mut boxes = Vec::with_capacity(self.groups.len());
+        let mut anchors: HashMap<(u32, u32, bool), (f32, f32)> =
+            HashMap::with_capacity(self.ports.len());
+
+        let mut connected_ports: HashSet<(u32, u32, bool)> =
+            HashSet::with_capacity(self.connections.len() * 2);
         for c in &self.connections {
             connected_ports.insert((c.group_out, c.port_out, false));
             connected_ports.insert((c.group_in, c.port_in, true));
         }
 
+        // Pre-index ports by group_id and output cable colors in a single O(P) pass
+        let mut ports_by_group: HashMap<u32, (Vec<&PatchbayPort>, Vec<&PatchbayPort>)> =
+            HashMap::with_capacity(self.groups.len());
+        let mut port_cable_colors: HashMap<(u32, u32), &'static str> =
+            HashMap::with_capacity(self.ports.len());
+        for p in &self.ports {
+            let entry = ports_by_group
+                .entry(p.group_id)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            if p.is_input() {
+                entry.0.push(p);
+            } else {
+                entry.1.push(p);
+                port_cable_colors.insert((p.group_id, p.port_id), p.cable_hex());
+            }
+        }
+
+        let empty_ports: (Vec<&PatchbayPort>, Vec<&PatchbayPort>) = (Vec::new(), Vec::new());
         for g in self.groups.values() {
-            let all_ins: Vec<&PatchbayPort> = self
-                .ports
-                .iter()
-                .filter(|p| p.group_id == g.group_id && p.is_input())
-                .collect();
-            let all_outs: Vec<&PatchbayPort> = self
-                .ports
-                .iter()
-                .filter(|p| p.group_id == g.group_id && !p.is_input())
-                .collect();
+            let (all_ins, all_outs) = ports_by_group.get(&g.group_id).unwrap_or(&empty_ports);
             let can_split = !all_ins.is_empty() && !all_outs.is_empty();
             let hide_unused = self.is_group_hiding_unused(g.group_id);
 
-            let (ins, hidden_ins): (Vec<&PatchbayPort>, usize) = if hide_unused {
+            let (ins_filtered, hidden_ins): (Option<Vec<&PatchbayPort>>, usize) = if hide_unused {
                 let kept: Vec<&PatchbayPort> = all_ins
                     .iter()
                     .copied()
                     .filter(|p| connected_ports.contains(&(p.group_id, p.port_id, true)))
                     .collect();
                 let hidden = all_ins.len().saturating_sub(kept.len());
-                (kept, hidden)
+                (Some(kept), hidden)
             } else {
-                (all_ins.clone(), 0)
+                (None, 0)
             };
+            let ins: &[&PatchbayPort] = ins_filtered.as_deref().unwrap_or(all_ins.as_slice());
 
-            let (outs, hidden_outs): (Vec<&PatchbayPort>, usize) = if hide_unused {
+            let (outs_filtered, hidden_outs): (Option<Vec<&PatchbayPort>>, usize) = if hide_unused {
                 let kept: Vec<&PatchbayPort> = all_outs
                     .iter()
                     .copied()
                     .filter(|p| connected_ports.contains(&(p.group_id, p.port_id, false)))
                     .collect();
                 let hidden = all_outs.len().saturating_sub(kept.len());
-                (kept, hidden)
+                (Some(kept), hidden)
             } else {
-                (all_outs.clone(), 0)
+                (None, 0)
             };
+            let outs: &[&PatchbayPort] = outs_filtered.as_deref().unwrap_or(all_outs.as_slice());
 
             if g.split {
                 if !all_outs.is_empty() || !self.auto_hide_groups {
@@ -671,7 +690,7 @@ impl PatchbayState {
                         0,
                         g.pos1,
                         &[],
-                        &outs,
+                        outs,
                         can_split,
                         hide_unused,
                         hidden_outs,
@@ -686,7 +705,7 @@ impl PatchbayState {
                         g,
                         1,
                         g.pos2,
-                        &ins,
+                        ins,
                         &[],
                         can_split,
                         hide_unused,
@@ -702,8 +721,8 @@ impl PatchbayState {
                     g,
                     0,
                     g.pos1,
-                    &ins,
-                    &outs,
+                    ins,
+                    outs,
                     can_split,
                     hide_unused,
                     hidden_ins + hidden_outs,
@@ -718,7 +737,13 @@ impl PatchbayState {
             }
         }
 
-        let mut connections = Vec::new();
+        let selected_groups: HashSet<u32> = self
+            .selected_boxes
+            .iter()
+            .map(|k| k.group_id)
+            .collect();
+
+        let mut connections = Vec::with_capacity(self.connections.len());
         for c in &self.connections {
             let Some(&(x1, y1)) = anchors.get(&(c.group_out, c.port_out, false)) else {
                 continue;
@@ -726,16 +751,13 @@ impl PatchbayState {
             let Some(&(x2, y2)) = anchors.get(&(c.group_in, c.port_in, true)) else {
                 continue;
             };
-            let color = self
-                .ports
-                .iter()
-                .find(|p| p.group_id == c.group_out && p.port_id == c.port_out)
-                .map_or("#60A5FA", |p| p.cable_hex())
+            let color = port_cable_colors
+                .get(&(c.group_out, c.port_out))
+                .copied()
+                .unwrap_or("#60A5FA")
                 .to_string();
-            let selected = self
-                .selected_boxes
-                .iter()
-                .any(|k| k.group_id == c.group_out || k.group_id == c.group_in);
+            let selected =
+                selected_groups.contains(&c.group_out) || selected_groups.contains(&c.group_in);
             connections.push(ConnectionDto {
                 connection_id: c.connection_id,
                 group_out: c.group_out,

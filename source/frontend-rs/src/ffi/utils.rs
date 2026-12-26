@@ -80,41 +80,69 @@ pub fn normalize_lv2_bundle_and_uri(filename: &str, label: &str) -> (String, Str
     (filename.to_string(), label.to_string())
 }
 
+struct UtilsSyms {
+    get_complete_license_text: unsafe extern "C" fn() -> *const c_char,
+    get_supported_file_extensions: unsafe extern "C" fn() -> *const *const c_char,
+    get_supported_features: unsafe extern "C" fn() -> *const *const c_char,
+    get_cached_plugin_count: unsafe extern "C" fn(c_int, *const c_char) -> c_uint,
+    get_cached_plugin_info: unsafe extern "C" fn(c_int, c_uint) -> *const RawCarlaCachedPluginInfo,
+    discovery_set_option: unsafe extern "C" fn(c_int, c_int, *const c_char),
+    discovery_start: unsafe extern "C" fn(
+        *const c_char,
+        c_int,
+        c_int,
+        *const c_char,
+        CarlaPluginDiscoveryCallback,
+        Option<CarlaPluginCheckCacheCallback>,
+        *mut c_void,
+    ) -> CarlaPluginDiscoveryHandle,
+    discovery_idle: unsafe extern "C" fn(CarlaPluginDiscoveryHandle) -> bool,
+    discovery_skip: unsafe extern "C" fn(CarlaPluginDiscoveryHandle),
+    discovery_stop: unsafe extern "C" fn(CarlaPluginDiscoveryHandle),
+}
+
 pub struct CarlaUtils {
-    lib: Library,
+    _lib: Library,
+    syms: UtilsSyms,
 }
 
 impl CarlaUtils {
     pub fn load(lib_path: &Path) -> Result<Self, String> {
         let lib = unsafe { Library::new(lib_path) }
             .map_err(|e| format!("Failed to load {}: {e}", lib_path.display()))?;
-        Ok(Self { lib })
+        let syms = unsafe {
+            macro_rules! load_sym {
+                ($name:literal) => {
+                    *lib.get($name)
+                        .map_err(|e| format!("Missing symbol {:?}: {e}", $name))?
+                };
+            }
+            UtilsSyms {
+                get_complete_license_text: load_sym!(b"carla_get_complete_license_text\0"),
+                get_supported_file_extensions: load_sym!(b"carla_get_supported_file_extensions\0"),
+                get_supported_features: load_sym!(b"carla_get_supported_features\0"),
+                get_cached_plugin_count: load_sym!(b"carla_get_cached_plugin_count\0"),
+                get_cached_plugin_info: load_sym!(b"carla_get_cached_plugin_info\0"),
+                discovery_set_option: load_sym!(b"carla_plugin_discovery_set_option\0"),
+                discovery_start: load_sym!(b"carla_plugin_discovery_start\0"),
+                discovery_idle: load_sym!(b"carla_plugin_discovery_idle\0"),
+                discovery_skip: load_sym!(b"carla_plugin_discovery_skip\0"),
+                discovery_stop: load_sym!(b"carla_plugin_discovery_stop\0"),
+            }
+        };
+        Ok(Self { _lib: lib, syms })
     }
 
     pub fn get_complete_license_text(&self) -> String {
-        unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn() -> *const c_char> =
-                self.lib.get(b"carla_get_complete_license_text\0").unwrap();
-            cstr_to_string(f())
-        }
+        unsafe { cstr_to_string((self.syms.get_complete_license_text)()) }
     }
 
     pub fn get_supported_file_extensions(&self) -> Vec<String> {
-        unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn() -> *const *const c_char> = self
-                .lib
-                .get(b"carla_get_supported_file_extensions\0")
-                .unwrap();
-            read_string_list(f())
-        }
+        unsafe { read_string_list((self.syms.get_supported_file_extensions)()) }
     }
 
     pub fn get_supported_features(&self) -> Vec<String> {
-        unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn() -> *const *const c_char> =
-                self.lib.get(b"carla_get_supported_features\0").unwrap();
-            read_string_list(f())
-        }
+        unsafe { read_string_list((self.syms.get_supported_features)()) }
     }
 
     pub fn get_cached_plugins(&self, ptype: c_int, plugin_path: &str) -> Vec<DiscoveredPlugin> {
@@ -123,15 +151,10 @@ impl CarlaUtils {
         };
         let mut out = Vec::new();
         unsafe {
-            let count_fn: libloading::Symbol<unsafe extern "C" fn(c_int, *const c_char) -> c_uint> =
-                self.lib.get(b"carla_get_cached_plugin_count\0").unwrap();
-            let info_fn: libloading::Symbol<
-                unsafe extern "C" fn(c_int, c_uint) -> *const RawCarlaCachedPluginInfo,
-            > = self.lib.get(b"carla_get_cached_plugin_info\0").unwrap();
-
-            let count = count_fn(ptype, cpath.as_ptr());
+            let count = (self.syms.get_cached_plugin_count)(ptype, cpath.as_ptr());
+            out.reserve(count as usize);
             for i in 0..count {
-                let ptr = info_fn(ptype, i);
+                let ptr = (self.syms.get_cached_plugin_info)(ptype, i);
                 if ptr.is_null() {
                     continue;
                 }
@@ -173,11 +196,7 @@ impl CarlaUtils {
     pub fn set_discovery_option(&self, option: c_int, value: i32, value_str: &str) {
         let cstr = CString::new(value_str).unwrap_or_else(|_| CString::new("").unwrap());
         unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn(c_int, c_int, *const c_char)> = self
-                .lib
-                .get(b"carla_plugin_discovery_set_option\0")
-                .unwrap();
-            f(option, value, cstr.as_ptr());
+            (self.syms.discovery_set_option)(option, value, cstr.as_ptr());
         }
     }
 
@@ -198,18 +217,7 @@ impl CarlaUtils {
             return std::ptr::null_mut();
         };
         unsafe {
-            let f: libloading::Symbol<
-                unsafe extern "C" fn(
-                    *const c_char,
-                    c_int,
-                    c_int,
-                    *const c_char,
-                    CarlaPluginDiscoveryCallback,
-                    Option<CarlaPluginCheckCacheCallback>,
-                    *mut c_void,
-                ) -> CarlaPluginDiscoveryHandle,
-            > = self.lib.get(b"carla_plugin_discovery_start\0").unwrap();
-            f(
+            (self.syms.discovery_start)(
                 ctool.as_ptr(),
                 btype,
                 ptype,
@@ -225,11 +233,7 @@ impl CarlaUtils {
         if handle.is_null() {
             return false;
         }
-        unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn(CarlaPluginDiscoveryHandle) -> bool> =
-                self.lib.get(b"carla_plugin_discovery_idle\0").unwrap();
-            f(handle)
-        }
+        unsafe { (self.syms.discovery_idle)(handle) }
     }
 
     pub fn discovery_skip(&self, handle: CarlaPluginDiscoveryHandle) {
@@ -237,9 +241,7 @@ impl CarlaUtils {
             return;
         }
         unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn(CarlaPluginDiscoveryHandle)> =
-                self.lib.get(b"carla_plugin_discovery_skip\0").unwrap();
-            f(handle);
+            (self.syms.discovery_skip)(handle);
         }
     }
 
@@ -248,9 +250,7 @@ impl CarlaUtils {
             return;
         }
         unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn(CarlaPluginDiscoveryHandle)> =
-                self.lib.get(b"carla_plugin_discovery_stop\0").unwrap();
-            f(handle);
+            (self.syms.discovery_stop)(handle);
         }
     }
 }

@@ -84,6 +84,88 @@ Controls.ApplicationWindow {
         return true;
     }
 
+    property var activeNotesList: []
+
+    function updateActiveNotes(notes) {
+        var next = notes || [];
+        if (next.length === activeNotesList.length) {
+            var same = true;
+            for (var i = 0; i < next.length; i++) {
+                if (next[i] !== activeNotesList[i]) { same = false; break; }
+            }
+            if (same) return;
+        }
+        activeNotesList = next;
+    }
+
+    function refreshValues() {
+        if (token) {
+            pluginId = controller.resolve_plugin(token);
+            if (pluginId < 0) { ccDialog.close(); close(); return; }
+        }
+        if (pluginId < 0 || loadedPluginId !== pluginId) {
+            refreshData();
+            return;
+        }
+        try {
+            var parsed = JSON.parse(controller.get_plugin_edit_values_json(pluginId));
+            if (parsed.plugin_id === undefined) {
+                refreshData();
+                return;
+            }
+            updateActiveNotes(parsed.active_notes);
+            var ed = editData;
+            var scalarChanged =
+                ed.active !== parsed.active
+                || ed.drywet !== parsed.drywet
+                || ed.volume !== parsed.volume
+                || ed.balance_left !== parsed.balance_left
+                || ed.balance_right !== parsed.balance_right
+                || ed.panning !== parsed.panning
+                || ed.ctrl_channel !== parsed.ctrl_channel
+                || ed.latency !== parsed.latency
+                || ed.current_program !== parsed.current_program
+                || ed.current_midi_program !== parsed.current_midi_program;
+            if (scalarChanged) {
+                var merged = Object.assign({}, ed, {
+                    active: parsed.active,
+                    drywet: parsed.drywet,
+                    volume: parsed.volume,
+                    balance_left: parsed.balance_left,
+                    balance_right: parsed.balance_right,
+                    panning: parsed.panning,
+                    ctrl_channel: parsed.ctrl_channel,
+                    latency: parsed.latency,
+                    current_program: parsed.current_program,
+                    current_midi_program: parsed.current_midi_program
+                });
+                editData = merged;
+            }
+            var pvals = parsed.params || [];
+            var byIdx = {};
+            for (var k = 0; k < pvals.length; k++) {
+                byIdx[pvals[k].index] = pvals[k];
+            }
+            var rawParams = ed.params || [];
+            for (var r = 0; r < rawParams.length; r++) {
+                var pv = byIdx[rawParams[r].index];
+                if (pv) {
+                    rawParams[r].value = pv.value;
+                    rawParams[r].custom_text = pv.custom_text || "";
+                }
+            }
+            for (var j = 0; j < paramModel.count; j++) {
+                var row = paramModel.get(j);
+                var upd = byIdx[row.paramIndex];
+                if (!upd) continue;
+                var vl = Number(upd.value);
+                var ct = upd.custom_text || "";
+                if (row.value !== vl) paramModel.setProperty(j, "value", vl);
+                if (row.custom_text !== ct) paramModel.setProperty(j, "custom_text", ct);
+            }
+        } catch (e) {}
+    }
+
     function refreshData() {
         if (token) {
             pluginId = controller.resolve_plugin(token);
@@ -99,6 +181,7 @@ Controls.ApplicationWindow {
             var pluginChanged = (loadedPluginId !== pluginId);
             loadedPluginId = pluginId;
             editData = parsed;
+            updateActiveNotes(parsed.active_notes);
 
             var opts = parsed.options || [];
             var optsJson = JSON.stringify(opts);
@@ -241,19 +324,22 @@ Controls.ApplicationWindow {
     Connections {
         target: win.controller
         function onPlugin_edit_revisionChanged() {
-            if (win.visible) win.refreshData();
+            if (!win.visible) return;
+            var edited = win.controller.last_edited_plugin_id;
+            if (edited >= 0 && edited !== win.pluginId) return;
+            win.refreshData();
         }
         function onRack_jsonChanged() {
             if (win.visible) win.refreshData();
         }
     }
 
-    // Periodic refresh for live output parameters while visible
+    // Periodic refresh for live output parameters while visible (dynamic values only)
     Timer {
         interval: 250
         running: win.visible && win.controller.engine_running
         repeat: true
-        onTriggered: win.refreshData()
+        onTriggered: win.refreshValues()
     }
 
     header: Controls.ToolBar {
@@ -804,7 +890,7 @@ Controls.ApplicationWindow {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     activeEnabled: !!win.editData.active
-                    externalNotes: win.editData.active_notes || []
+                    externalNotes: win.activeNotesList
                     onNoteOn: function(ch, n, v) { win.controller.send_midi_note(win.pluginId, ch, n, v); }
                     onNoteOff: function(ch, n) { win.controller.send_midi_note(win.pluginId, ch, n, 0); }
                 }

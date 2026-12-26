@@ -142,7 +142,11 @@ Controls.Pane {
 
                 ListView {
                     id: filesList
-                    model: (root.filesData.entries || []).filter(e => e.name.toLowerCase().includes(filter.text.toLowerCase()))
+                    model: {
+                        var entries = root.filesData.entries || [];
+                        var q = filter.text.toLowerCase();
+                        return q.length === 0 ? entries : entries.filter(e => e.name.toLowerCase().includes(q));
+                    }
                     activeFocusOnTab: true
                     Keys.onReturnPressed: if (currentItem) root.activate(currentItem.modelData)
                     Keys.onEnterPressed: if (currentItem) root.activate(currentItem.modelData)

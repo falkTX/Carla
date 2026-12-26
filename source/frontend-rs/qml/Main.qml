@@ -27,6 +27,16 @@ Controls.ApplicationWindow {
 
     property bool forceClose: false
     property bool syncGuard: false
+    property var recentProjects: []
+    function refreshRecentProjects() {
+        try { recentProjects = JSON.parse(ctrl.recent_projects_json || "[]"); } catch (e) { recentProjects = []; }
+    }
+    function openRecentProject(path) {
+        if (!ctrl.engine_running) return;
+        dialogs.confirmAction("open", function() {
+            ctrl.open_recent_project(path);
+        });
+    }
     readonly property var defaultKeys: ["Ctrl+P", "Alt+1", "Alt+2", "Alt+3", "", ""]
     Settings {
         id: layoutPrefs
@@ -73,6 +83,7 @@ Controls.ApplicationWindow {
     }
 
     Component.onCompleted: {
+        refreshRecentProjects();
         if (ctrl.pending_recovery_json && ctrl.pending_recovery_json.length > 0) {
             dialogs.openRecovery(ctrl.pending_recovery_json);
         }
@@ -136,6 +147,7 @@ Controls.ApplicationWindow {
             mainWindow.forceClose = true;
             mainWindow.close();
         }
+        onRecent_projects_jsonChanged: mainWindow.refreshRecentProjects()
     }
 
     // Periodic engine idle, meter, transport & discovery poll
@@ -205,6 +217,32 @@ Controls.ApplicationWindow {
             title: qsTr("&File")
             Controls.MenuItem { action: newAction }
             Controls.MenuItem { action: openAction }
+            Controls.Menu {
+                id: recentMenu
+                title: qsTr("Open &Recent")
+                icon.name: "document-open-recent"
+                enabled: mainWindow.recentProjects.length > 0
+                Instantiator {
+                    model: mainWindow.recentProjects
+                    delegate: Controls.MenuItem {
+                        required property var modelData
+                        text: modelData.exists
+                            ? (modelData.filename + (modelData.dir_display ? "  [" + modelData.dir_display + "]" : ""))
+                            : qsTr("%1 (missing)").arg(modelData.filename)
+                        icon.name: "application-x-project"
+                        enabled: ctrl.engine_running && !!modelData.exists
+                        onTriggered: mainWindow.openRecentProject(modelData.path)
+                    }
+                    onObjectAdded: function(index, object) { recentMenu.insertItem(index, object); }
+                    onObjectRemoved: function(index, object) { recentMenu.removeItem(object); }
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: qsTr("Clear Recent Projects")
+                    icon.name: "edit-clear"
+                    onTriggered: ctrl.clear_recent_projects()
+                }
+            }
             Controls.MenuItem { action: saveAction }
             Controls.MenuItem { action: saveAsAction }
             Controls.MenuSeparator {}
@@ -478,6 +516,8 @@ Controls.ApplicationWindow {
                             Controls.SplitView.minimumWidth: 260
                             controller: ctrl
                             onOpenAddPlugin: addPluginDlg.openForAdd()
+                            onOpenProject: openAction.trigger()
+                            onOpenRecentProject: function(path) { mainWindow.openRecentProject(path); }
                             onOpenPluginEdit: function(pid) { pluginEditWin.openForPlugin(pid); }
                             onOpenRenamePlugin: function(pid, name) { dialogs.openRename(pid, name); }
                             onOpenReplacePlugin: function(pid) { addPluginDlg.openForReplace(pid); }
