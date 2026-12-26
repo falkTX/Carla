@@ -3030,8 +3030,8 @@ protected:
             /**/  float* outBuf[2] = { audioOut1, audioOut2 };
 
             // initialize events
-            carla_zeroStructs(pData->events.in,  kMaxEngineEventInternalCount);
-            carla_zeroStructs(pData->events.out, kMaxEngineEventInternalCount);
+            carla_clearEngineEvents(pData->events.in);
+            carla_clearEngineEvents(pData->events.out);
 
             if (eventIn != nullptr)
             {

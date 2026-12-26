@@ -22,6 +22,43 @@
 
 #include <cmath>
 #include <limits>
+#if defined(__SSE2__)
+# include <xmmintrin.h>
+# include <emmintrin.h>
+#endif
+
+// --------------------------------------------------------------------------------------------------------------------
+// Scoped FTZ/DAZ denormal flush (x86 SSE & AArch64 FPCR)
+
+struct CarlaScopedDenormalDisable {
+#if defined(__SSE__) || defined(__SSE2__)
+    unsigned int savedMxcsr;
+    CarlaScopedDenormalDisable() noexcept
+        : savedMxcsr(_mm_getcsr())
+    {
+        _mm_setcsr(savedMxcsr | 0x8040U);
+    }
+    ~CarlaScopedDenormalDisable() noexcept
+    {
+        _mm_setcsr(savedMxcsr);
+    }
+#elif defined(__aarch64__)
+    uint64_t savedFpcr;
+    CarlaScopedDenormalDisable() noexcept
+    {
+        __asm__ __volatile__("mrs %0, fpcr" : "=r"(savedFpcr));
+        const uint64_t newFpcr = savedFpcr | (1ULL << 24);
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(newFpcr));
+    }
+    ~CarlaScopedDenormalDisable() noexcept
+    {
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(savedFpcr));
+    }
+#else
+    CarlaScopedDenormalDisable() noexcept {}
+    ~CarlaScopedDenormalDisable() noexcept {}
+#endif
+};
 
 // --------------------------------------------------------------------------------------------------------------------
 // math functions (base)
@@ -165,29 +202,21 @@ bool carla_isNotZero(const T& value)
  * Add float array values to another float array.
  */
 static inline
-void carla_addFloats(float dest[], const float src[], const std::size_t count) noexcept
+void carla_addFloats(float* __restrict__ dest, const float* __restrict__ src, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(dest != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(src != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(count > 0,);
 
     for (std::size_t i=0; i<count; ++i)
-    {
-       #ifdef __GNUC__
-        if (!std::isfinite(dest[i]))
-            __builtin_unreachable();
-        if (!std::isfinite(src[i]))
-            __builtin_unreachable();
-       #endif
         dest[i] += src[i];
-    }
 }
 
 /*
  * Copy float array values to another float array.
  */
 static inline
-void carla_copyFloats(float dest[], const float src[], const std::size_t count) noexcept
+void carla_copyFloats(float* __restrict__ dest, const float* __restrict__ src, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(dest != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(src != nullptr,);
@@ -200,7 +229,7 @@ void carla_copyFloats(float dest[], const float src[], const std::size_t count) 
  * Fill a float array with a single float value.
  */
 static inline
-void carla_fillFloatsWithSingleValue(float data[], const float& value, const std::size_t count) noexcept
+void carla_fillFloatsWithSingleValue(float* __restrict__ data, const float& value, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(data != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(count > 0,);
@@ -211,14 +240,9 @@ void carla_fillFloatsWithSingleValue(float data[], const float& value, const std
     }
     else
     {
+        const float v = value;
         for (std::size_t i=0; i<count; ++i)
-        {
-           #ifdef __GNUC__
-            if (!std::isfinite(data[i]))
-                __builtin_unreachable();
-           #endif
-            data[i] = value;
-        }
+            data[i] = v;
     }
 }
 
@@ -226,7 +250,7 @@ void carla_fillFloatsWithSingleValue(float data[], const float& value, const std
  * Clear a float array.
  */
 static inline
-void carla_zeroFloats(float floats[], const std::size_t count) noexcept
+void carla_zeroFloats(float* __restrict__ floats, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(floats != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(count > 0,);
@@ -250,30 +274,49 @@ void carla_fill<float>(float data[], const float& value, const std::size_t count
  * Find the highest absolute and normalized value within a float array.
  */
 static inline
-float carla_findMaxNormalizedFloat(const float floats[], const std::size_t count)
+float carla_findMaxNormalizedFloat(const float* __restrict__ floats, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(floats != nullptr, 0.f);
     CARLA_SAFE_ASSERT_RETURN(count > 0, 0.f);
 
-    static constexpr const float kEmptyFloats[8192] = {};
+#if defined(__SSE2__)
+    const __m128 signMask = _mm_set1_ps(-0.0f);
+    __m128 v0 = _mm_setzero_ps();
+    __m128 v1 = _mm_setzero_ps();
+    std::size_t i = 0;
 
-    if (count <= 8192 && std::memcmp(floats, kEmptyFloats, sizeof(float)*count) == 0)
-        return 0.0f;
-
-    float tmp, maxf2 = std::abs(floats[0]);
-
-    for (std::size_t i=1; i<count; ++i)
+    for (; i + 8 <= count; i += 8)
     {
-       #ifdef __GNUC__
-        if (!std::isfinite(floats[i]))
-            __builtin_unreachable();
-       #endif
+        v0 = _mm_max_ps(v0, _mm_andnot_ps(signMask, _mm_loadu_ps(floats + i)));
+        v1 = _mm_max_ps(v1, _mm_andnot_ps(signMask, _mm_loadu_ps(floats + i + 4)));
+    }
+    v0 = _mm_max_ps(v0, v1);
+    for (; i + 4 <= count; i += 4)
+    {
+        v0 = _mm_max_ps(v0, _mm_andnot_ps(signMask, _mm_loadu_ps(floats + i)));
+    }
 
-        tmp = std::abs(floats[i]);
+    __m128 shuf = _mm_shuffle_ps(v0, v0, _MM_SHUFFLE(2, 3, 0, 1));
+    v0 = _mm_max_ps(v0, shuf);
+    shuf = _mm_movehl_ps(shuf, v0);
+    v0 = _mm_max_ss(v0, shuf);
 
+    float maxf2 = _mm_cvtss_f32(v0);
+    for (; i < count; ++i)
+    {
+        const float tmp = std::abs(floats[i]);
         if (tmp > maxf2)
             maxf2 = tmp;
     }
+#else
+    float maxf2 = std::abs(floats[0]);
+    for (std::size_t i=1; i<count; ++i)
+    {
+        const float tmp = std::abs(floats[i]);
+        if (tmp > maxf2)
+            maxf2 = tmp;
+    }
+#endif
 
     if (maxf2 > 1.f)
         maxf2 = 1.f;
@@ -285,7 +328,7 @@ float carla_findMaxNormalizedFloat(const float floats[], const std::size_t count
  * Multiply an array with a fixed value, float-specific version.
  */
 static inline
-void carla_multiply(float data[], const float& multiplier, const std::size_t count) noexcept
+void carla_multiply(float* __restrict__ data, const float& multiplier, const std::size_t count) noexcept
 {
     CARLA_SAFE_ASSERT_RETURN(data != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(count > 0,);
@@ -296,14 +339,9 @@ void carla_multiply(float data[], const float& multiplier, const std::size_t cou
     }
     else
     {
+        const float m = multiplier;
         for (std::size_t i=0; i<count; ++i)
-        {
-           #ifdef __GNUC__
-            if (!std::isfinite(data[i]))
-                __builtin_unreachable();
-           #endif
-            data[i] *= multiplier;
-        }
+            data[i] *= m;
     }
 }
 

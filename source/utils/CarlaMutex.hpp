@@ -21,6 +21,12 @@
 #include "CarlaUtils.hpp"
 
 #include <pthread.h>
+#if defined(CARLA_OS_LINUX) && !defined(PTW32_DLLPORT)
+# include <linux/futex.h>
+# include <sys/syscall.h>
+# include <unistd.h>
+# define CARLA_MUTEX_USE_LINUX_FUTEX 1
+#endif
 
 class CarlaSignal;
 
@@ -34,6 +40,13 @@ public:
      * Constructor.
      */
     CarlaMutex(const bool inheritPriority = true) noexcept
+#ifdef CARLA_MUTEX_USE_LINUX_FUTEX
+        : fState(0),
+          fTryLockWasCalled(false)
+    {
+        (void)inheritPriority;
+    }
+#else
         : fMutex(),
           fTryLockWasCalled(false)
     {
@@ -49,13 +62,16 @@ public:
         pthread_mutex_init(&fMutex, &attr);
         pthread_mutexattr_destroy(&attr);
     }
+#endif
 
     /*
      * Destructor.
      */
     ~CarlaMutex() noexcept
     {
+#ifndef CARLA_MUTEX_USE_LINUX_FUTEX
         pthread_mutex_destroy(&fMutex);
+#endif
     }
 
     /*
@@ -73,7 +89,19 @@ public:
      */
     bool lock() const noexcept
     {
+#ifdef CARLA_MUTEX_USE_LINUX_FUTEX
+        int c = 0;
+        if (__atomic_compare_exchange_n(&fState, &c, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return true;
+        do {
+            if (c == 2 || __atomic_compare_exchange_n(&fState, &c, 2, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                ::syscall(__NR_futex, &fState, FUTEX_WAIT_PRIVATE, 2, nullptr, nullptr, 0);
+            c = 0;
+        } while (! __atomic_compare_exchange_n(&fState, &c, 2, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+        return true;
+#else
         return (pthread_mutex_lock(&fMutex) == 0);
+#endif
     }
 
     /*
@@ -84,7 +112,12 @@ public:
     {
         fTryLockWasCalled = true;
 
+#ifdef CARLA_MUTEX_USE_LINUX_FUTEX
+        int expected = 0;
+        return __atomic_compare_exchange_n(&fState, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+#else
         return (pthread_mutex_trylock(&fMutex) == 0);
+#endif
     }
 
     /*
@@ -95,11 +128,23 @@ public:
         if (resetTryLock)
             fTryLockWasCalled = false;
 
+#ifdef CARLA_MUTEX_USE_LINUX_FUTEX
+        if (__atomic_sub_fetch(&fState, 1, __ATOMIC_RELEASE) != 0)
+        {
+            __atomic_store_n(&fState, 0, __ATOMIC_RELEASE);
+            ::syscall(__NR_futex, &fState, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+        }
+#else
         pthread_mutex_unlock(&fMutex);
+#endif
     }
 
 private:
+#ifdef CARLA_MUTEX_USE_LINUX_FUTEX
+    mutable int fState; // 0 = unlocked, 1 = locked (uncontended), 2 = locked (contended)
+#else
     mutable pthread_mutex_t fMutex;
+#endif
     mutable volatile bool fTryLockWasCalled; // true if "tryLock()" was called at least once
 
     CARLA_DECLARE_NON_COPYABLE(CarlaMutex)

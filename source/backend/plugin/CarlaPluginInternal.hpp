@@ -403,6 +403,14 @@ struct CarlaPlugin::ProtectedData {
 
     void clearBuffers() noexcept;
 
+#ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
+    void postProcessAudio(const float* const* dryIn, uint32_t dryInOffset,
+                          float* const* wetBuffers,
+                          float* const* audioOut, uint32_t outOffset,
+                          uint32_t frames,
+                          bool withLatency = false) const noexcept;
+#endif
+
     // -------------------------------------------------------------------
     // Post-poned events
 

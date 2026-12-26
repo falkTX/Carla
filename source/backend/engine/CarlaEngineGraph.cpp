@@ -955,27 +955,65 @@ bool RackGraph::getGroupAndPortIdFromFullName(const char* const fullPortName, ui
     return extGraph.getGroupAndPortIdFromFullName(fullPortName, groupId, portId);
 }
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && !defined(BUILDING_CARLA_NOOPT) && !defined(CARLA_OS_WIN) && !defined(CARLA_OS_MAC)
+# define CARLA_GRAPH_AVX2_CLONES __attribute__((target_clones("default", "avx2")))
+#else
+# define CARLA_GRAPH_AVX2_CLONES
+#endif
+
+CARLA_GRAPH_AVX2_CLONES
+static float findMaxNormalizedFast(const float* __restrict__ floats, const uint32_t count) noexcept
+{
+    float maxf = 0.0f;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const float v = std::fabs(floats[i]);
+        maxf = (v > maxf) ? v : maxf;
+    }
+    return (maxf > 1.0f) ? 1.0f : maxf;
+}
+
+CARLA_GRAPH_AVX2_CLONES
+static void findMaxNormalizedStereoFast(const float* __restrict__ left,
+                                        const float* __restrict__ right,
+                                        const uint32_t count,
+                                        float& outL,
+                                        float& outR) noexcept
+{
+    float maxL = 0.0f;
+    float maxR = 0.0f;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const float vl = std::fabs(left[i]);
+        const float vr = std::fabs(right[i]);
+        maxL = (vl > maxL) ? vl : maxL;
+        maxR = (vr > maxR) ? vr : maxR;
+    }
+    outL = (maxL > 1.0f) ? 1.0f : maxL;
+    outR = (maxR > 1.0f) ? 1.0f : maxR;
+}
+
 void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inBufReal[2], float* outBufReal[2], const uint32_t frames)
 {
     CARLA_SAFE_ASSERT_RETURN(data != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(data->events.in != nullptr,);
     CARLA_SAFE_ASSERT_RETURN(data->events.out != nullptr,);
 
-    // safe copy
+    // safe copy + ping-pong buffer pointers (avoids N-1 stereo audio copies between plugins)
     float* const dummyBuf = audioBuffers.unusedBuf;
-    float* const inBuf0   = audioBuffers.inBufTmp[0];
-    float* const inBuf1   = audioBuffers.inBufTmp[1];
+    float* curIn[2]  = { audioBuffers.inBufTmp[0], audioBuffers.inBufTmp[1] };
+    float* curOut[2] = { outBufReal[0], outBufReal[1] };
 
     // initialize audio inputs
-    carla_copyFloats(inBuf0, inBufReal[0], frames);
-    carla_copyFloats(inBuf1, inBufReal[1], frames);
+    carla_copyFloats(curIn[0], inBufReal[0], frames);
+    carla_copyFloats(curIn[1], inBufReal[1], frames);
 
     // initialize audio outputs (zero)
-    carla_zeroFloats(outBufReal[0], frames);
-    carla_zeroFloats(outBufReal[1], frames);
+    carla_zeroFloats(curOut[0], frames);
+    carla_zeroFloats(curOut[1], frames);
 
-    // initialize event outputs (zero)
-    carla_zeroStructs(data->events.out, kMaxEngineEventInternalCount);
+    // initialize event outputs (zero only used slots)
+    carla_clearEngineEvents(data->events.out);
 
     const float* inBuf[MAX_GRAPH_AUDIO_IO];
     float* outBuf[MAX_GRAPH_AUDIO_IO];
@@ -985,11 +1023,13 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
     uint32_t oldAudioOutCount = 0;
     uint32_t oldMidiOutCount  = 0;
     bool processed = false;
+    bool hasPrevOutPeaks = false;
+    float prevOutPeaks[2] = { 0.0f, 0.0f };
 
     // process plugins
     for (uint i=0; i < data->curPluginCount; ++i)
     {
-        const CarlaPluginPtr plugin = data->plugins[i].plugin;
+        const CarlaPluginPtr& plugin = data->plugins[i].plugin;
 
         if (plugin.get() == nullptr || ! plugin->isEnabled())
             continue;
@@ -1012,31 +1052,27 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
 
         if (processed)
         {
-            // initialize audio inputs (from previous outputs)
-            carla_copyFloats(inBuf0, outBufReal[0], frames);
-            carla_copyFloats(inBuf1, outBufReal[1], frames);
+            // ping-pong buffers instead of copying curOut -> curIn
+            std::swap(curIn[0], curOut[0]);
+            std::swap(curIn[1], curOut[1]);
 
             // initialize audio outputs (zero)
-            carla_zeroFloats(outBufReal[0], frames);
-            carla_zeroFloats(outBufReal[1], frames);
+            carla_zeroFloats(curOut[0], frames);
+            carla_zeroFloats(curOut[1], frames);
 
-            // if plugin has no midi out, add previous events
-            if (oldMidiOutCount == 0 && data->events.in[0].type != kEngineEventTypeNull)
+            // if plugin has no midi out, keep previous input events (fast-path when empty too!)
+            if (oldMidiOutCount == 0 && data->events.out[0].type == kEngineEventTypeNull)
             {
-                if (data->events.out[0].type != kEngineEventTypeNull)
-                {
-                    // TODO: carefully add to input, sorted events
-                    //carla_stderr("TODO midi event mixing here %s", plugin->getName());
-                }
-                // else nothing needed
+                // nothing to copy or clear
+            }
+            else if (oldMidiOutCount == 0 && data->events.in[0].type != kEngineEventTypeNull)
+            {
+                // TODO: carefully add to input, sorted events
             }
             else
             {
-                // initialize event inputs from previous outputs
-                carla_copyStructs(data->events.in, data->events.out, kMaxEngineEventInternalCount);
-
-                // initialize event outputs (zero)
-                carla_zeroStructs(data->events.out, kMaxEngineEventInternalCount);
+                // initialize event inputs from previous outputs and clear only used slots
+                carla_copyAndClearEngineEvents(data->events.in, data->events.out);
             }
         }
 
@@ -1052,11 +1088,11 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
         CARLA_SAFE_ASSERT_RETURN(numOutBufs <= MAX_GRAPH_AUDIO_IO, plugin->unlock());
         CARLA_SAFE_ASSERT_RETURN(numCvBufs <= MAX_GRAPH_CV_IO, plugin->unlock());
 
-        inBuf[0] = inBuf0;
-        inBuf[1] = inBuf1;
+        inBuf[0] = curIn[0];
+        inBuf[1] = curIn[1];
 
-        outBuf[0] = outBufReal[0];
-        outBuf[1] = outBufReal[1];
+        outBuf[0] = curOut[0];
+        outBuf[1] = curOut[1];
 
         for (uint32_t j=0; j<numCvBufs; ++j)
             cvBuf[j] = dummyBuf;
@@ -1080,24 +1116,31 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
         // if plugin has no audio inputs, add input buffer
         if (oldAudioInCount == 0)
         {
-            carla_addFloats(outBufReal[0], inBuf0, frames);
-            carla_addFloats(outBufReal[1], inBuf1, frames);
+            carla_addFloats(curOut[0], curIn[0], frames);
+            carla_addFloats(curOut[1], curIn[1], frames);
         }
 
         // if plugin only has 1 output, copy it to the 2nd
         if (oldAudioOutCount == 1)
         {
-            carla_copyFloats(outBufReal[1], outBufReal[0], frames);
+            carla_copyFloats(curOut[1], curOut[0], frames);
         }
 
-        // set peaks
+        // set peaks (reuse previous plugin's output peaks as this plugin's input peaks!)
         {
             EnginePluginData& pluginData(data->plugins[i]);
 
             if (oldAudioInCount > 0)
             {
-                pluginData.peaks[0] = carla_findMaxNormalizedFloat(inBuf0, frames);
-                pluginData.peaks[1] = carla_findMaxNormalizedFloat(inBuf1, frames);
+                if (hasPrevOutPeaks)
+                {
+                    pluginData.peaks[0] = prevOutPeaks[0];
+                    pluginData.peaks[1] = prevOutPeaks[1];
+                }
+                else
+                {
+                    findMaxNormalizedStereoFast(curIn[0], curIn[1], frames, pluginData.peaks[0], pluginData.peaks[1]);
+                }
             }
             else
             {
@@ -1107,13 +1150,27 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
 
             if (oldAudioOutCount > 0)
             {
-                pluginData.peaks[2] = carla_findMaxNormalizedFloat(outBufReal[0], frames);
-                pluginData.peaks[3] = carla_findMaxNormalizedFloat(outBufReal[1], frames);
+                float outPeak0, outPeak1;
+                if (oldAudioOutCount == 1)
+                {
+                    outPeak0 = findMaxNormalizedFast(curOut[0], frames);
+                    outPeak1 = outPeak0;
+                }
+                else
+                {
+                    findMaxNormalizedStereoFast(curOut[0], curOut[1], frames, outPeak0, outPeak1);
+                }
+                pluginData.peaks[2] = outPeak0;
+                pluginData.peaks[3] = outPeak1;
+                prevOutPeaks[0] = outPeak0;
+                prevOutPeaks[1] = outPeak1;
+                hasPrevOutPeaks = true;
             }
             else
             {
                 pluginData.peaks[2] = 0.0f;
                 pluginData.peaks[3] = 0.0f;
+                hasPrevOutPeaks = false;
             }
         }
 
@@ -1122,9 +1179,14 @@ void RackGraph::process(CarlaEngine::ProtectedData* const data, const float* inB
 
     if (! processed)
     {
-        carla_copyFloats(outBufReal[0], inBuf0, frames);
-        carla_copyFloats(outBufReal[1], inBuf1, frames);
-        carla_copyStructs(data->events.out, data->events.in, kMaxEngineEventInternalCount);
+        carla_copyFloats(outBufReal[0], curIn[0], frames);
+        carla_copyFloats(outBufReal[1], curIn[1], frames);
+        carla_copyEngineEvents(data->events.out, data->events.in);
+    }
+    else if (curOut[0] != outBufReal[0])
+    {
+        carla_copyFloats(outBufReal[0], curOut[0], frames);
+        carla_copyFloats(outBufReal[1], curOut[1], frames);
     }
 }
 
@@ -1574,8 +1636,9 @@ public:
             EngineEvent* const engineEvents(port->fBuffer);
             CARLA_SAFE_ASSERT_RETURN(engineEvents != nullptr,);
 
-            carla_zeroStructs(engineEvents, kMaxEngineEventInternalCount);
-            fillEngineEventsFromWaterMidiBuffer(engineEvents, midi);
+            carla_clearEngineEvents(engineEvents);
+            if (! midi.isEmpty())
+                fillEngineEventsFromWaterMidiBuffer(engineEvents, midi);
         }
 
         midi.clear();
@@ -1617,15 +1680,21 @@ public:
             float inPeaks[2] = { 0.0f };
             float outPeaks[2] = { 0.0f };
 
-            for (uint32_t i=0, count=jmin(plugin->getAudioInCount(), numChan2); i<count; ++i)
-                inPeaks[i] = carla_findMaxNormalizedFloat(audioBuffers[i], numSamples);
+            const uint32_t inPeakCount = jmin(plugin->getAudioInCount(), numChan2);
+            if (inPeakCount == 2)
+                findMaxNormalizedStereoFast(audioBuffers[0], audioBuffers[1], numSamples, inPeaks[0], inPeaks[1]);
+            else if (inPeakCount == 1)
+                inPeaks[0] = findMaxNormalizedFast(audioBuffers[0], numSamples);
 
             plugin->process(const_cast<const float**>(audioBuffers), audioBuffers,
                             cvInBuffers, cvOutBuffers,
                             numSamples);
 
-            for (uint32_t i=0, count=jmin(plugin->getAudioOutCount(), numChan2); i<count; ++i)
-                outPeaks[i] = carla_findMaxNormalizedFloat(audioBuffers[i], numSamples);
+            const uint32_t outPeakCount = jmin(plugin->getAudioOutCount(), numChan2);
+            if (outPeakCount == 2)
+                findMaxNormalizedStereoFast(audioBuffers[0], audioBuffers[1], numSamples, outPeaks[0], outPeaks[1]);
+            else if (outPeakCount == 1)
+                outPeaks[0] = findMaxNormalizedFast(audioBuffers[0], numSamples);
 
             kEngine->setPluginPeaksRT(plugin->getId(), inPeaks, outPeaks);
         }
@@ -1652,8 +1721,11 @@ public:
             /*const*/ EngineEvent* const engineEvents(port->fBuffer);
             CARLA_SAFE_ASSERT_RETURN(engineEvents != nullptr,);
 
-            fillWaterMidiBufferFromEngineEvents(midi, engineEvents);
-            carla_zeroStructs(engineEvents, kMaxEngineEventInternalCount);
+            if (engineEvents[0].type != kEngineEventTypeNull)
+            {
+                fillWaterMidiBufferFromEngineEvents(midi, engineEvents);
+                carla_clearEngineEvents(engineEvents);
+            }
         }
 
         plugin->unlock();
@@ -2655,9 +2727,12 @@ void PatchbayGraph::process(CarlaEngine::ProtectedData* const data,
 
     // put water events in carla buffer
     {
-        carla_zeroStructs(data->events.out, kMaxEngineEventInternalCount);
-        fillEngineEventsFromWaterMidiBuffer(data->events.out, midiBuffer);
-        midiBuffer.clear();
+        carla_clearEngineEvents(data->events.out);
+        if (! midiBuffer.isEmpty())
+        {
+            fillEngineEventsFromWaterMidiBuffer(data->events.out, midiBuffer);
+            midiBuffer.clear();
+        }
     }
 }
 

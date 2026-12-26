@@ -288,18 +288,8 @@ public:
                     }
                     else
                     {
-                        static uint last_pluginId = pluginId;
-                        static int last_value1 = value1;
-                        static bool init = true;
-
-                        if (init || last_pluginId != pluginId || last_value1 != value1)
-                        {
-                            init = false;
-                            last_pluginId = pluginId;
-                            last_value1 = value1;
-                            carla_stdout("Plugin with id %d triggered parameter %d update while UI is hidden",
-                                         pluginId, value1);
-                        }
+                        carla_debug("Plugin with id %d triggered parameter %d update while UI is hidden",
+                                    pluginId, value1);
                     }
                 }
             }
@@ -1080,6 +1070,7 @@ protected:
         }
 
         const PendingRtEventsRunner prt(this, frames, true);
+        const CarlaScopedDenormalDisable _sdd;
 
         // ---------------------------------------------------------------
         // Time Info
@@ -1127,8 +1118,8 @@ protected:
         // ---------------------------------------------------------------
         // initialize events
 
-        carla_zeroStructs(pData->events.in,  kMaxEngineEventInternalCount);
-        carla_zeroStructs(pData->events.out, kMaxEngineEventInternalCount);
+        carla_clearEngineEvents(pData->events.in);
+        carla_clearEngineEvents(pData->events.out);
 
         // ---------------------------------------------------------------
         // events input (before processing)
@@ -1174,7 +1165,7 @@ protected:
         // ---------------------------------------------------------------
         // events output (after processing)
 
-        carla_zeroStructs(pData->events.in, kMaxEngineEventInternalCount);
+        carla_clearEngineEvents(pData->events.in);
 
         if (kHasMidiOut)
         {

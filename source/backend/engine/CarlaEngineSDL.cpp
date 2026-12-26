@@ -323,14 +323,15 @@ protected:
 #endif
 
         const PendingRtEventsRunner prt(this, ulen, true);
+        const CarlaScopedDenormalDisable _sdd;
 
         // init our deinterleaved audio buffers
         for (uint i=0, count=fAudioOutCount; i<count; ++i)
             carla_zeroFloats(fAudioIntBufOut[i], ulen);
 
         // initialize events
-        carla_zeroStructs(pData->events.in,  kMaxEngineEventInternalCount);
-        carla_zeroStructs(pData->events.out, kMaxEngineEventInternalCount);
+        carla_clearEngineEvents(pData->events.in);
+        carla_clearEngineEvents(pData->events.out);
 
         pData->graph.process(pData, nullptr, fAudioIntBufOut, ulen);
 

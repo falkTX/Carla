@@ -222,7 +222,7 @@ protected:
 
             carla_zeroFloats(audioOuts[0], bufferSize);
             carla_zeroFloats(audioOuts[1], bufferSize);
-            carla_zeroStructs(pData->events.out, kMaxEngineEventInternalCount);
+            carla_clearEngineEvents(pData->events.out);
 
             pData->graph.process(pData, audioIns, audioOuts, bufferSize);
 

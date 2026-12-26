@@ -646,6 +646,9 @@ void CarlaEngine::ProtectedData::doPluginsSwitch(const uint idA, const uint idB)
 
 void CarlaEngine::ProtectedData::doNextPluginAction() noexcept
 {
+    if (__atomic_load_n(&nextAction.opcode, __ATOMIC_ACQUIRE) == kEnginePostActionNull)
+        return;
+
     if (! nextAction.mutex.tryLock())
         return;
 
@@ -656,7 +659,7 @@ void CarlaEngine::ProtectedData::doNextPluginAction() noexcept
     const uint             value     = nextAction.value;
 #endif
 
-    nextAction.opcode    = kEnginePostActionNull;
+    __atomic_store_n(&nextAction.opcode, kEnginePostActionNull, __ATOMIC_RELEASE);
     nextAction.pluginId  = 0;
     nextAction.value     = 0;
     nextAction.needsPost = false;
@@ -761,11 +764,11 @@ ScopedActionLock::ScopedActionLock(CarlaEngine* const engine,
 
         CARLA_SAFE_ASSERT_RETURN(pData->nextAction.opcode == kEnginePostActionNull,);
 
-        pData->nextAction.opcode    = action;
         pData->nextAction.pluginId  = pluginId;
         pData->nextAction.value     = value;
         pData->nextAction.needsPost = engine->isRunning();
         pData->nextAction.postDone  = false;
+        __atomic_store_n(&pData->nextAction.opcode, action, __ATOMIC_RELEASE);
     }
 
    #ifdef BUILD_BRIDGE

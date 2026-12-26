@@ -373,7 +373,8 @@ void CarlaEngine::idle() noexcept
 
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
         {
             if (plugin->isEnabled())
             {
@@ -2490,7 +2491,8 @@ void CarlaEngine::offlineModeChanged(const bool isOfflineNow)
 
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
         {
             if (plugin->isEnabled() && plugin->tryLock(true))
             {
@@ -2517,7 +2519,8 @@ void CarlaEngine::saveProjectInternal(water::MemoryOutputStream& outStream) cons
     // send initial prepareForSave first, giving time for bridges to act
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
         {
             if (plugin->isEnabled())
             {
@@ -2591,7 +2594,8 @@ void CarlaEngine::saveProjectInternal(water::MemoryOutputStream& outStream) cons
 
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
         {
             if (plugin->isEnabled())
             {
@@ -2615,7 +2619,8 @@ void CarlaEngine::saveProjectInternal(water::MemoryOutputStream& outStream) cons
     // tell bridges we're done saving
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
             if (plugin->isEnabled() && (plugin->getHints() & PLUGIN_IS_BRIDGE) != 0)
                 plugin->setCustomData(CUSTOM_DATA_TYPE_STRING, "__CarlaPingOnOff__", "true", false);
     }
@@ -3885,7 +3890,8 @@ bool CarlaEngine::loadProjectInternal(water::XmlDocument& xmlDoc, const bool alw
     // tell bridges we're done loading
     for (uint i=0; i < pData->curPluginCount; ++i)
     {
-        if (const CarlaPluginPtr plugin = pData->plugins[i].plugin)
+        const CarlaPluginPtr& plugin = pData->plugins[i].plugin;
+        if (plugin.get() != nullptr)
             if (plugin->isEnabled() && (plugin->getHints() & PLUGIN_IS_BRIDGE) != 0)
                 plugin->setCustomData(CUSTOM_DATA_TYPE_STRING, "__CarlaPingOnOff__", "true", false);
     }

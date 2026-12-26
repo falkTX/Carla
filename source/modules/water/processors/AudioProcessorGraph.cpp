@@ -132,7 +132,9 @@ struct ClearMidiBufferOp  : public AudioGraphRenderingOp<ClearMidiBufferOp>
                   const OwnedArray<MidiBuffer>& sharedMidiBuffers,
                   const int)
     {
-        sharedMidiBuffers.getUnchecked (bufferNum)->clear();
+        MidiBuffer* const mb = sharedMidiBuffers.getUnchecked (bufferNum);
+        if (! mb->isEmpty())
+            mb->clear();
     }
 
     const int bufferNum;
@@ -151,7 +153,17 @@ struct CopyMidiBufferOp  : public AudioGraphRenderingOp<CopyMidiBufferOp>
                   const OwnedArray<MidiBuffer>& sharedMidiBuffers,
                   const int)
     {
-        *sharedMidiBuffers.getUnchecked (dstBufferNum) = *sharedMidiBuffers.getUnchecked (srcBufferNum);
+        const MidiBuffer* const src = sharedMidiBuffers.getUnchecked (srcBufferNum);
+        MidiBuffer* const dst = sharedMidiBuffers.getUnchecked (dstBufferNum);
+        if (src->isEmpty())
+        {
+            if (! dst->isEmpty())
+                dst->clear();
+        }
+        else
+        {
+            *dst = *src;
+        }
     }
 
     const int srcBufferNum, dstBufferNum;
@@ -170,8 +182,9 @@ struct AddMidiBufferOp  : public AudioGraphRenderingOp<AddMidiBufferOp>
                   const OwnedArray<MidiBuffer>& sharedMidiBuffers,
                   const int numSamples)
     {
-        sharedMidiBuffers.getUnchecked (dstBufferNum)
-            ->addEvents (*sharedMidiBuffers.getUnchecked (srcBufferNum), 0, numSamples, 0);
+        const MidiBuffer* const src = sharedMidiBuffers.getUnchecked (srcBufferNum);
+        if (! src->isEmpty())
+            sharedMidiBuffers.getUnchecked (dstBufferNum)->addEvents (*src, 0, numSamples, 0);
     }
 
     const int srcBufferNum, dstBufferNum;
@@ -276,8 +289,6 @@ struct ProcessBufferOp   : public AudioGraphRenderingOp<ProcessBufferOp>
         }
         else
         {
-            const CarlaRecursiveMutexLocker cml (processor->getCallbackLock());
-
             callProcess (audioBuffer, cvInBuffer, cvOutBuffer, *sharedMidiBuffers.getUnchecked (midiBufferToUse));
         }
     }
@@ -1521,7 +1532,11 @@ void AudioProcessorGraph::buildRenderingSequence()
             midiBuffers.getUnchecked(i)->clear();
 
         while (static_cast<int>(midiBuffers.size()) < numMidiBuffersNeeded)
-            midiBuffers.add (new MidiBuffer());
+        {
+            MidiBuffer* const mb = new MidiBuffer();
+            mb->ensureSize(2048);
+            midiBuffers.add (mb);
+        }
 
         renderingOps.swapWith (newRenderingOps);
     }

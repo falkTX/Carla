@@ -427,6 +427,7 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
     uint32_t numEventsAllocated;
     uint32_t numEventsUsed;
     uint32_t numParams;
+    bool hasScheduledUpdates;
 
     carla_clap_input_events()
         : CarlaPluginClapEventData(),
@@ -434,7 +435,8 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
           updatedParams(nullptr),
           numEventsAllocated(0),
           numEventsUsed(0),
-          numParams(0)
+          numParams(0),
+          hasScheduledUpdates(false)
     {
         ctx = this;
         size = carla_size;
@@ -453,6 +455,7 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
     {
         numEventsUsed = 0;
         numParams = paramCount;
+        hasScheduledUpdates = false;
         delete[] events;
         delete[] updatedParams;
 
@@ -482,6 +485,7 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
     {
         numParams = other.numParams;
         numEventsAllocated = other.numEventsAllocated;
+        hasScheduledUpdates = false;
 
         if (numEventsAllocated != 0)
         {
@@ -504,6 +508,7 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
         std::swap(numEventsUsed, other.numEventsUsed);
         std::swap(updatedParams, other.updatedParams);
         std::swap(events, other.events);
+        std::swap(hasScheduledUpdates, other.hasScheduledUpdates);
     }
 
     const clap_input_events_t* cast() const noexcept
@@ -514,6 +519,12 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
     // called just before plugin processing
     void handleScheduledParameterUpdates()
     {
+        if (! __atomic_exchange_n(&hasScheduledUpdates, false, __ATOMIC_ACQ_REL))
+        {
+            numEventsUsed = 0;
+            return;
+        }
+
         uint32_t count = 0;
 
         for (uint32_t i=0; i<numParams; ++i)
@@ -542,6 +553,7 @@ struct carla_clap_input_events : clap_input_events_t, CarlaPluginClapEventData {
 
         updatedParams[index].value = value;
         updatedParams[index].updated = true;
+        __atomic_store_n(&hasScheduledUpdates, true, __ATOMIC_RELEASE);
     }
 
     // called when a parameter is set from rt thread
@@ -2462,68 +2474,7 @@ public:
         // --------------------------------------------------------------------------------------------------------
         // Post-processing (dry/wet, volume and balance)
 
-        {
-            const bool doDryWet  = (pData->hints & PLUGIN_CAN_DRYWET) != 0 && carla_isNotEqual(pData->postProc.dryWet, 1.0f);
-            const bool doBalance = (pData->hints & PLUGIN_CAN_BALANCE) != 0 && ! (carla_isEqual(pData->postProc.balanceLeft, -1.0f) && carla_isEqual(pData->postProc.balanceRight, 1.0f));
-            const bool isMono    = (pData->audioIn.count == 1);
-
-            bool isPair;
-            float bufValue;
-            float* const oldBufLeft = pData->postProc.extraBuffer;
-
-            for (uint32_t i=0; i < pData->audioOut.count; ++i)
-            {
-                // Dry/Wet
-                if (doDryWet)
-                {
-                    const uint32_t c = isMono ? 0 : i;
-
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        bufValue = audioIn[c][k];
-                        fAudioOutBuffers[i][k] = (fAudioOutBuffers[i][k] * pData->postProc.dryWet) + (bufValue * (1.0f - pData->postProc.dryWet));
-                    }
-                }
-
-                // Balance
-                if (doBalance)
-                {
-                    isPair = (i % 2 == 0);
-
-                    if (isPair)
-                    {
-                        CARLA_ASSERT(i+1 < pData->audioOut.count);
-                        carla_copyFloats(oldBufLeft, fAudioOutBuffers[i], frames);
-                    }
-
-                    float balRangeL = (pData->postProc.balanceLeft  + 1.0f)/2.0f;
-                    float balRangeR = (pData->postProc.balanceRight + 1.0f)/2.0f;
-
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        if (isPair)
-                        {
-                            // left
-                            fAudioOutBuffers[i][k]  = oldBufLeft[k]            * (1.0f - balRangeL);
-                            fAudioOutBuffers[i][k] += fAudioOutBuffers[i+1][k] * (1.0f - balRangeR);
-                        }
-                        else
-                        {
-                            // right
-                            fAudioOutBuffers[i][k]  = fAudioOutBuffers[i][k] * balRangeR;
-                            fAudioOutBuffers[i][k] += oldBufLeft[k]          * balRangeL;
-                        }
-                    }
-                }
-
-                // Volume (and buffer copy)
-                {
-                    for (uint32_t k=0; k < frames; ++k)
-                        audioOut[i][k] = fAudioOutBuffers[i][k] * pData->postProc.volume;
-                }
-            }
-
-        } // End of Post-processing
+        pData->postProcessAudio(audioIn, 0, fAudioOutBuffers, audioOut, 0, frames, false);
        #endif // BUILD_BRIDGE_ALTERNATIVE_ARCH
 
         // --------------------------------------------------------------------------------------------------------

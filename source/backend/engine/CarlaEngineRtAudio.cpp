@@ -620,6 +620,7 @@ protected:
                                     uint nframes, double streamTime, RtAudioStreamStatus status)
     {
         const PendingRtEventsRunner prt(this, nframes, true);
+        const CarlaScopedDenormalDisable _sdd;
 
         if (status & RTAUDIO_INPUT_OVERFLOW)
             ++pData->xruns;
@@ -670,8 +671,8 @@ protected:
         }
 
         // initialize events
-        carla_zeroStructs(pData->events.in,  kMaxEngineEventInternalCount);
-        carla_zeroStructs(pData->events.out, kMaxEngineEventInternalCount);
+        carla_clearEngineEvents(pData->events.in);
+        carla_clearEngineEvents(pData->events.out);
 
         if (fMidiInEvents.mutex.tryLock())
         {
@@ -711,10 +712,9 @@ protected:
 
         pData->graph.process(pData, inBuf, outBuf, nframes);
 
-        fMidiOutMutex.lock();
-
-        if (fMidiOuts.count() > 0)
+        if (fMidiOuts.count() > 0 && pData->events.out[0].type != kEngineEventTypeNull)
         {
+            const CarlaMutexLocker cml(fMidiOutMutex);
             uint8_t size     = 0;
             uint8_t mdata[3] = { 0, 0, 0 };
             uint8_t mdataTmp[EngineMidiEvent::kDataSize];
@@ -780,8 +780,6 @@ protected:
                 }
             }
         }
-
-        fMidiOutMutex.unlock();
 
         if (fAudioInterleaved)
         {

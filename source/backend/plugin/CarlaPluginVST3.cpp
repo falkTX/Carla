@@ -596,13 +596,17 @@ struct carla_v3_input_param_changes : v3_param_changes_cpp {
     // data given to plugins
     v3_param_value_queue*** pluginExposedQueue;
     int32_t pluginExposedCount;
+    bool hasNonRtUpdates;
+    bool hasAnyQueued;
 
     carla_v3_input_param_changes(const PluginParameterData& paramData)
         : paramCount(paramData.count),
           updatedParams(new UpdatedParam[paramData.count]),
           queue(new carla_v3_input_param_value_queue*[paramData.count]),
           pluginExposedQueue(new v3_param_value_queue**[paramData.count]),
-          pluginExposedCount(0)
+          pluginExposedCount(0),
+          hasNonRtUpdates(false),
+          hasAnyQueued(false)
     {
         query_interface = v3_query_interface_static<v3_param_changes_iid>;
         ref = v3_ref_static;
@@ -632,24 +636,38 @@ struct carla_v3_input_param_changes : v3_param_changes_cpp {
     // called during start of process, gathering all parameter update requests so far
     void init()
     {
+        const bool pendingNonRt = __atomic_exchange_n(&hasNonRtUpdates, false, __ATOMIC_ACQ_REL);
+        if (! pendingNonRt && ! hasAnyQueued)
+            return;
+
+        bool anyQueued = false;
         for (uint32_t i=0; i<paramCount; ++i)
         {
             if (updatedParams[i].updated)
             {
+                updatedParams[i].updated = false;
                 queue[i]->numUsed = 1;
                 queue[i]->points[0].offset = 0;
                 queue[i]->points[0].value = updatedParams[i].value;
+                anyQueued = true;
             }
             else
             {
                 queue[i]->numUsed = 0;
             }
         }
+        hasAnyQueued = anyQueued;
     }
 
     // called just before plugin processing, creating local queue
     void prepare()
     {
+        if (! hasAnyQueued)
+        {
+            pluginExposedCount = 0;
+            return;
+        }
+
         int32_t count = 0;
 
         for (uint32_t i=0; i<paramCount; ++i)
@@ -666,6 +684,7 @@ struct carla_v3_input_param_changes : v3_param_changes_cpp {
     {
         updatedParams[index].value = value;
         updatedParams[index].updated = true;
+        __atomic_store_n(&hasNonRtUpdates, true, __ATOMIC_RELEASE);
     }
 
     // called as response to MIDI CC
@@ -673,6 +692,7 @@ struct carla_v3_input_param_changes : v3_param_changes_cpp {
     {
         static constexpr const int8_t kQueuePointSize = sizeof(queue[0]->points)/sizeof(queue[0]->points[0]);
 
+        hasAnyQueued = true;
         if (queue[index]->numUsed < kQueuePointSize)
         {
             // still has space, add in queue
@@ -3288,69 +3308,7 @@ public:
         // Post-processing (dry/wet, volume and balance)
 
         {
-            const bool doDryWet  = (pData->hints & PLUGIN_CAN_DRYWET) != 0
-                                    && carla_isNotEqual(pData->postProc.dryWet, 1.0f);
-            const bool doBalance = (pData->hints & PLUGIN_CAN_BALANCE) != 0
-                                    && ! (carla_isEqual(pData->postProc.balanceLeft, -1.0f)
-                                          && carla_isEqual(pData->postProc.balanceRight, 1.0f));
-            const bool isMono    = (pData->audioIn.count == 1);
-
-            bool isPair;
-            float bufValue;
-            float* const oldBufLeft = pData->postProc.extraBuffer;
-
-            for (uint32_t i=0; i < pData->audioOut.count; ++i)
-            {
-                // Dry/Wet
-                if (doDryWet)
-                {
-                    const uint32_t c = isMono ? 0 : i;
-
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        bufValue = inBuffer[c][k+timeOffset];
-                        fAudioAndCvOutBuffers[i][k] = (fAudioAndCvOutBuffers[i][k] * pData->postProc.dryWet)
-                                                    + (bufValue * (1.0f - pData->postProc.dryWet));
-                    }
-                }
-
-                // Balance
-                if (doBalance)
-                {
-                    isPair = (i % 2 == 0);
-
-                    if (isPair)
-                    {
-                        CARLA_ASSERT(i+1 < pData->audioOut.count);
-                        carla_copyFloats(oldBufLeft, fAudioAndCvOutBuffers[i], frames);
-                    }
-
-                    float balRangeL = (pData->postProc.balanceLeft  + 1.0f)/2.0f;
-                    float balRangeR = (pData->postProc.balanceRight + 1.0f)/2.0f;
-
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        if (isPair)
-                        {
-                            // left
-                            fAudioAndCvOutBuffers[i][k]  = oldBufLeft[k]                 * (1.0f - balRangeL);
-                            fAudioAndCvOutBuffers[i][k] += fAudioAndCvOutBuffers[i+1][k] * (1.0f - balRangeR);
-                        }
-                        else
-                        {
-                            // right
-                            fAudioAndCvOutBuffers[i][k]  = fAudioAndCvOutBuffers[i][k] * balRangeR;
-                            fAudioAndCvOutBuffers[i][k] += oldBufLeft[k]               * balRangeL;
-                        }
-                    }
-                }
-
-                // Volume (and buffer copy)
-                {
-                    for (uint32_t k=0; k < frames; ++k)
-                        outBuffer[i][k+timeOffset] = fAudioAndCvOutBuffers[i][k] * pData->postProc.volume;
-                }
-            }
+            pData->postProcessAudio(inBuffer, timeOffset, fAudioAndCvOutBuffers, outBuffer, timeOffset, frames, false);
 
             for (uint32_t i=0, j=pData->audioOut.count; i < pData->cvOut.count; ++i, ++j)
                 carla_copyFloats(cvOut[i] + timeOffset, fAudioAndCvOutBuffers[j] + timeOffset, frames);

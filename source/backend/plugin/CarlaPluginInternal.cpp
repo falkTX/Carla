@@ -885,6 +885,270 @@ void CarlaPlugin::ProtectedData::clearBuffers() noexcept
 #endif
 }
 
+#ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && !defined(BUILDING_CARLA_NOOPT) && !defined(CARLA_OS_WIN) && !defined(CARLA_OS_MAC)
+# define CARLA_AVX2_CLONES __attribute__((target_clones("default", "avx2,fma")))
+#else
+# define CARLA_AVX2_CLONES
+#endif
+
+CARLA_AVX2_CLONES
+static void postProcessMonoOrCopy(float* __restrict__ out,
+                                  const float* __restrict__ wet,
+                                  const float* __restrict__ dry,
+                                  const float* __restrict__ latBuf,
+                                  const uint32_t latFrames,
+                                  const uint32_t frames,
+                                  const bool doDryWet,
+                                  const float dryWet,
+                                  const float volume) noexcept
+{
+    if (! doDryWet)
+    {
+        if (carla_isEqual(volume, 1.0f))
+        {
+            if (out != wet)
+                std::memcpy(out, wet, frames * sizeof(float));
+        }
+        else
+        {
+            for (uint32_t k = 0; k < frames; ++k)
+                out[k] = wet[k] * volume;
+        }
+        return;
+    }
+
+    const float invDryWet = 1.0f - dryWet;
+    if (latBuf != nullptr && latFrames != 0)
+    {
+        const uint32_t split = (latFrames < frames) ? latFrames : frames;
+        for (uint32_t k = 0; k < split; ++k)
+            out[k] = (wet[k] * dryWet + latBuf[k] * invDryWet) * volume;
+        if (split < frames)
+        {
+            const float* __restrict__ dryShift = dry;
+            for (uint32_t k = split; k < frames; ++k)
+                out[k] = (wet[k] * dryWet + dryShift[k - split] * invDryWet) * volume;
+        }
+    }
+    else
+    {
+        for (uint32_t k = 0; k < frames; ++k)
+            out[k] = (wet[k] * dryWet + dry[k] * invDryWet) * volume;
+    }
+}
+
+CARLA_AVX2_CLONES
+static void postProcessStereoBalance(float* __restrict__ outL,
+                                     float* __restrict__ outR,
+                                     const float* __restrict__ wetL,
+                                     const float* __restrict__ wetR,
+                                     const float* __restrict__ dryL,
+                                     const float* __restrict__ dryR,
+                                     const float* __restrict__ latL,
+                                     const float* __restrict__ latR,
+                                     const uint32_t latFrames,
+                                     const uint32_t frames,
+                                     const bool doDryWet,
+                                     const float dryWet,
+                                     const float balRangeL,
+                                     const float balRangeR,
+                                     const float volume) noexcept
+{
+    const float invBalL = 1.0f - balRangeL;
+    const float invBalR = 1.0f - balRangeR;
+
+    if (! doDryWet)
+    {
+        for (uint32_t k = 0; k < frames; ++k)
+        {
+            const float l = wetL[k];
+            const float r = wetR[k];
+            outL[k] = (l * invBalL + r * invBalR) * volume;
+            outR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+        return;
+    }
+
+    const float invDryWet = 1.0f - dryWet;
+    if (latL != nullptr && latR != nullptr && latFrames != 0)
+    {
+        const uint32_t split = (latFrames < frames) ? latFrames : frames;
+        for (uint32_t k = 0; k < split; ++k)
+        {
+            const float l = wetL[k] * dryWet + latL[k] * invDryWet;
+            const float r = wetR[k] * dryWet + latR[k] * invDryWet;
+            outL[k] = (l * invBalL + r * invBalR) * volume;
+            outR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+        if (split < frames)
+        {
+            for (uint32_t k = split; k < frames; ++k)
+            {
+                const float l = wetL[k] * dryWet + dryL[k - split] * invDryWet;
+                const float r = wetR[k] * dryWet + dryR[k - split] * invDryWet;
+                outL[k] = (l * invBalL + r * invBalR) * volume;
+                outR[k] = (r * balRangeR + l * balRangeL) * volume;
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t k = 0; k < frames; ++k)
+        {
+            const float l = wetL[k] * dryWet + dryL[k] * invDryWet;
+            const float r = wetR[k] * dryWet + dryR[k] * invDryWet;
+            outL[k] = (l * invBalL + r * invBalR) * volume;
+            outR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+    }
+}
+
+CARLA_AVX2_CLONES
+static void postProcessStereoBalanceInPlace(float* __restrict__ ioL,
+                                            float* __restrict__ ioR,
+                                            const float* __restrict__ dryL,
+                                            const float* __restrict__ dryR,
+                                            const float* __restrict__ latL,
+                                            const float* __restrict__ latR,
+                                            const uint32_t latFrames,
+                                            const uint32_t frames,
+                                            const bool doDryWet,
+                                            const float dryWet,
+                                            const float balRangeL,
+                                            const float balRangeR,
+                                            const float volume) noexcept
+{
+    const float invBalL = 1.0f - balRangeL;
+    const float invBalR = 1.0f - balRangeR;
+
+    if (! doDryWet)
+    {
+        for (uint32_t k = 0; k < frames; ++k)
+        {
+            const float l = ioL[k];
+            const float r = ioR[k];
+            ioL[k] = (l * invBalL + r * invBalR) * volume;
+            ioR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+        return;
+    }
+
+    const float invDryWet = 1.0f - dryWet;
+    if (latL != nullptr && latR != nullptr && latFrames != 0)
+    {
+        const uint32_t split = (latFrames < frames) ? latFrames : frames;
+        for (uint32_t k = 0; k < split; ++k)
+        {
+            const float l = ioL[k] * dryWet + latL[k] * invDryWet;
+            const float r = ioR[k] * dryWet + latR[k] * invDryWet;
+            ioL[k] = (l * invBalL + r * invBalR) * volume;
+            ioR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+        if (split < frames)
+        {
+            for (uint32_t k = split; k < frames; ++k)
+            {
+                const float l = ioL[k] * dryWet + dryL[k - split] * invDryWet;
+                const float r = ioR[k] * dryWet + dryR[k - split] * invDryWet;
+                ioL[k] = (l * invBalL + r * invBalR) * volume;
+                ioR[k] = (r * balRangeR + l * balRangeL) * volume;
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t k = 0; k < frames; ++k)
+        {
+            const float l = ioL[k] * dryWet + dryL[k] * invDryWet;
+            const float r = ioR[k] * dryWet + dryR[k] * invDryWet;
+            ioL[k] = (l * invBalL + r * invBalR) * volume;
+            ioR[k] = (r * balRangeR + l * balRangeL) * volume;
+        }
+    }
+}
+
+void CarlaPlugin::ProtectedData::postProcessAudio(const float* const* const dryIn,
+                                                  const uint32_t dryInOffset,
+                                                  float* const* const wetBuffers,
+                                                  float* const* const outBuffers,
+                                                  const uint32_t outOffset,
+                                                  const uint32_t frames,
+                                                  const bool withLatency) const noexcept
+{
+    const bool doDryWet  = (hints & PLUGIN_CAN_DRYWET) != 0 && carla_isNotEqual(postProc.dryWet, 1.0f);
+    const bool doBalance = (hints & PLUGIN_CAN_BALANCE) != 0
+                           && ! (carla_isEqual(postProc.balanceLeft, -1.0f) && carla_isEqual(postProc.balanceRight, 1.0f));
+    const float dryWet   = postProc.dryWet;
+    const float volume   = ((hints & PLUGIN_CAN_VOLUME) != 0) ? postProc.volume : 1.0f;
+    const bool isMonoIn  = (audioIn.count == 1);
+    const uint32_t outCount = audioOut.count;
+
+#ifndef BUILD_BRIDGE
+    const uint32_t latFrames = (withLatency && latency.buffers != nullptr) ? latency.frames : 0;
+    float* const* const latBufs = (latFrames != 0) ? latency.buffers : nullptr;
+#else
+    (void)withLatency;
+    const uint32_t latFrames = 0;
+    float* const* const latBufs = nullptr;
+#endif
+
+    if (doBalance)
+    {
+        const float balRangeL = (postProc.balanceLeft  + 1.0f) * 0.5f;
+        const float balRangeR = (postProc.balanceRight + 1.0f) * 0.5f;
+
+        uint32_t i = 0;
+        for (; i + 1 < outCount; i += 2)
+        {
+            const uint32_t cL = isMonoIn ? 0 : i;
+            const uint32_t cR = isMonoIn ? 0 : (i + 1);
+            const float* const dryL = (doDryWet && dryIn != nullptr) ? (dryIn[cL] + dryInOffset) : nullptr;
+            const float* const dryR = (doDryWet && dryIn != nullptr) ? (dryIn[cR] + dryInOffset) : nullptr;
+            const float* const latL = (latBufs != nullptr) ? latBufs[cL] : nullptr;
+            const float* const latR = (latBufs != nullptr) ? latBufs[cR] : nullptr;
+            float* const outL = outBuffers[i] + outOffset;
+            float* const outR = outBuffers[i + 1] + outOffset;
+
+            if (outL == wetBuffers[i] || outR == wetBuffers[i + 1])
+            {
+                postProcessStereoBalanceInPlace(outL, outR, dryL, dryR, latL, latR,
+                                                latFrames, frames, doDryWet, dryWet,
+                                                balRangeL, balRangeR, volume);
+            }
+            else
+            {
+                postProcessStereoBalance(outL, outR,
+                                         wetBuffers[i], wetBuffers[i + 1],
+                                         dryL, dryR, latL, latR,
+                                         latFrames, frames,
+                                         doDryWet, dryWet,
+                                         balRangeL, balRangeR, volume);
+            }
+        }
+        if (i < outCount)
+        {
+            const uint32_t c = isMonoIn ? 0 : i;
+            const float* const dry = (doDryWet && dryIn != nullptr) ? (dryIn[c] + dryInOffset) : nullptr;
+            const float* const lat = (latBufs != nullptr) ? latBufs[c] : nullptr;
+            postProcessMonoOrCopy(outBuffers[i] + outOffset, wetBuffers[i], dry, lat,
+                                  latFrames, frames, doDryWet, dryWet, volume);
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i < outCount; ++i)
+        {
+            const uint32_t c = isMonoIn ? 0 : i;
+            const float* const dry = (doDryWet && dryIn != nullptr) ? (dryIn[c] + dryInOffset) : nullptr;
+            const float* const lat = (latBufs != nullptr) ? latBufs[c] : nullptr;
+            postProcessMonoOrCopy(outBuffers[i] + outOffset, wetBuffers[i], dry, lat,
+                                  latFrames, frames, doDryWet, dryWet, volume);
+        }
+    }
+}
+#endif
+
 // -----------------------------------------------------------------------
 // Post-poned events
 

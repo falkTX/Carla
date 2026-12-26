@@ -1689,9 +1689,11 @@ public:
 
             if (multiportData.usedIndex == multiportData.cachedEventCount)
             {
+               #ifdef DEBUG
                 const uint32_t eventCount = pData->event.portIn->getEventCount();
                 CARLA_SAFE_ASSERT_INT2(eventCount == multiportData.cachedEventCount,
                                        eventCount, multiportData.cachedEventCount);
+               #endif
                 return kNullEngineEvent;
             }
 
@@ -1748,9 +1750,16 @@ public:
             return;
         }
 
-        fMidiEventInCount = fMidiEventOutCount = 0;
-        carla_zeroStructs(fMidiInEvents, kPluginMaxMidiEvents);
-        carla_zeroStructs(fMidiOutEvents, kPluginMaxMidiEvents);
+        if (fMidiEventInCount > 0)
+        {
+            carla_zeroStructs(fMidiInEvents, fMidiEventInCount);
+            fMidiEventInCount = 0;
+        }
+        if (fMidiEventOutCount > 0)
+        {
+            carla_zeroStructs(fMidiOutEvents, fMidiEventOutCount);
+            fMidiEventOutCount = 0;
+        }
 
         // --------------------------------------------------------------------------------------------------------
         // Check if needs reset
@@ -2313,6 +2322,52 @@ public:
         }
 
         // --------------------------------------------------------------------------------------------------------
+        // Zero-copy direct-buffer fast path when no post-processing, no CV, no offset, and distinct buffers
+
+        bool useDirectBuffers = false;
+#ifndef BUILD_BRIDGE_ALTERNATIVE_ARCH
+        if (timeOffset == 0 && fHandle2 == nullptr && pData->cvIn.count == 0 && pData->cvOut.count == 0)
+        {
+            const bool doDryWet  = (pData->hints & PLUGIN_CAN_DRYWET) != 0 && carla_isNotEqual(pData->postProc.dryWet, 1.0f);
+            const bool doBalance = (pData->hints & PLUGIN_CAN_BALANCE) != 0
+                                   && ! (carla_isEqual(pData->postProc.balanceLeft, -1.0f) && carla_isEqual(pData->postProc.balanceRight, 1.0f));
+            const bool doVolume  = (pData->hints & PLUGIN_CAN_VOLUME) != 0 && carla_isNotEqual(pData->postProc.volume, 1.0f);
+
+            if (! doDryWet && ! doBalance && ! doVolume)
+            {
+                bool distinct = true;
+                for (uint32_t a = 0; a < pData->audioIn.count && distinct; ++a)
+                {
+                    for (uint32_t b = 0; b < pData->audioOut.count; ++b)
+                    {
+                        if (audioIn[a] == audioOut[b])
+                        {
+                            distinct = false;
+                            break;
+                        }
+                    }
+                }
+                useDirectBuffers = distinct;
+            }
+        }
+#endif
+
+        if (useDirectBuffers)
+        {
+            fIsProcessing = true;
+            fDescriptor->process(fHandle,
+                                 const_cast<float**>(audioIn), audioOut, frames,
+                                 fMidiInEvents, fMidiEventInCount);
+            fIsProcessing = false;
+
+            if (fTimeInfo.playing)
+                fTimeInfo.frame += frames;
+
+            pData->singleMutex.unlock();
+            return true;
+        }
+
+        // --------------------------------------------------------------------------------------------------------
         // Set audio buffers
 
         {
@@ -2361,65 +2416,8 @@ public:
         // --------------------------------------------------------------------------------------------------------
         // Post-processing (dry/wet, volume and balance)
 
-        {
-            const bool doDryWet  = (pData->hints & PLUGIN_CAN_DRYWET) != 0 && carla_isNotEqual(pData->postProc.dryWet, 1.0f);
-            const bool doBalance = (pData->hints & PLUGIN_CAN_BALANCE) != 0 && ! (carla_isEqual(pData->postProc.balanceLeft, -1.0f) && carla_isEqual(pData->postProc.balanceRight, 1.0f));
-
-            bool isPair;
-            float bufValue;
-            float* const oldBufLeft = pData->postProc.extraBuffer;
-
-            for (; i < pData->audioOut.count; ++i)
-            {
-                // Dry/Wet
-                if (doDryWet)
-                {
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        bufValue = fAudioAndCvInBuffers[(pData->audioIn.count == 1) ? 0 : i][k];
-                        fAudioAndCvOutBuffers[i][k] = (fAudioAndCvOutBuffers[i][k] * pData->postProc.dryWet) + (bufValue * (1.0f - pData->postProc.dryWet));
-                    }
-                }
-
-                // Balance
-                if (doBalance)
-                {
-                    isPair = (i % 2 == 0);
-
-                    if (isPair)
-                    {
-                        CARLA_ASSERT(i+1 < pData->audioOut.count);
-                        carla_copyFloats(oldBufLeft, fAudioAndCvOutBuffers[i], frames);
-                    }
-
-                    float balRangeL = (pData->postProc.balanceLeft  + 1.0f)/2.0f;
-                    float balRangeR = (pData->postProc.balanceRight + 1.0f)/2.0f;
-
-                    for (uint32_t k=0; k < frames; ++k)
-                    {
-                        if (isPair)
-                        {
-                            // left
-                            fAudioAndCvOutBuffers[i][k]  = oldBufLeft[k]            * (1.0f - balRangeL);
-                            fAudioAndCvOutBuffers[i][k] += fAudioAndCvOutBuffers[i+1][k] * (1.0f - balRangeR);
-                        }
-                        else
-                        {
-                            // right
-                            fAudioAndCvOutBuffers[i][k]  = fAudioAndCvOutBuffers[i][k] * balRangeR;
-                            fAudioAndCvOutBuffers[i][k] += oldBufLeft[k]          * balRangeL;
-                        }
-                    }
-                }
-
-                // Volume (and buffer copy)
-                {
-                    for (uint32_t k=0; k < frames; ++k)
-                        audioOut[i][k+timeOffset] = fAudioAndCvOutBuffers[i][k] * pData->postProc.volume;
-                }
-            }
-
-        } // End of Post-processing
+        pData->postProcessAudio(fAudioAndCvInBuffers, 0, fAudioAndCvOutBuffers, audioOut, timeOffset, frames, false);
+        i = pData->audioOut.count;
 #else
         for (; i < pData->audioOut.count; ++i)
         {

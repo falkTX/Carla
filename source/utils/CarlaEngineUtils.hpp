@@ -18,6 +18,70 @@ CARLA_BACKEND_START_NAMESPACE
 const ushort kMaxEngineEventInternalCount = 2048;
 
 // -----------------------------------------------------------------------
+// Fast sentinel-bounded EngineEvent buffer helpers (avoids 64 KiB memset/memcpy)
+
+static inline
+uint32_t carla_countEngineEvents(const EngineEvent* const events) noexcept
+{
+    uint32_t count = 0;
+    while (count < kMaxEngineEventInternalCount && events[count].type != kEngineEventTypeNull)
+        ++count;
+    return count;
+}
+
+static inline
+void carla_clearEngineEvents(EngineEvent* const events) noexcept
+{
+    CARLA_SAFE_ASSERT_RETURN(events != nullptr,);
+
+    if (events[0].type == kEngineEventTypeNull)
+        return;
+
+    const uint32_t count = carla_countEngineEvents(events);
+    if (count > 0)
+        carla_zeroStructs(events, count);
+}
+
+static inline
+void carla_copyEngineEvents(EngineEvent* const dest, const EngineEvent* const src) noexcept
+{
+    CARLA_SAFE_ASSERT_RETURN(dest != nullptr && src != nullptr,);
+
+    const uint32_t srcCount = (src[0].type != kEngineEventTypeNull) ? carla_countEngineEvents(src) : 0;
+    if (srcCount > 0)
+        carla_copyStructs(dest, src, srcCount);
+
+    if (srcCount < kMaxEngineEventInternalCount && dest[srcCount].type != kEngineEventTypeNull)
+    {
+        uint32_t tail = srcCount;
+        while (tail < kMaxEngineEventInternalCount && dest[tail].type != kEngineEventTypeNull)
+            ++tail;
+        carla_zeroStructs(dest + srcCount, tail - srcCount);
+    }
+}
+
+static inline
+void carla_copyAndClearEngineEvents(EngineEvent* const dest, EngineEvent* const src) noexcept
+{
+    CARLA_SAFE_ASSERT_RETURN(dest != nullptr && src != nullptr,);
+
+    const uint32_t srcCount = (src[0].type != kEngineEventTypeNull) ? carla_countEngineEvents(src) : 0;
+    if (srcCount > 0)
+    {
+        carla_copyStructs(dest, src, srcCount);
+        carla_zeroStructs(src, srcCount);
+    }
+
+    if (srcCount < kMaxEngineEventInternalCount && dest[srcCount].type != kEngineEventTypeNull)
+    {
+        uint32_t tail = srcCount;
+        while (tail < kMaxEngineEventInternalCount && dest[tail].type != kEngineEventTypeNull)
+            ++tail;
+        carla_zeroStructs(dest + srcCount, tail - srcCount);
+    }
+}
+
+// -----------------------------------------------------------------------
 
 static inline
 const char* EngineType2Str(const EngineType type) noexcept
