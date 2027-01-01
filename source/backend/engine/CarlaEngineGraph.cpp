@@ -1899,6 +1899,7 @@ PatchbayGraph::~PatchbayGraph()
 
 void PatchbayGraph::setBufferSize(const uint32_t bufferSize)
 {
+    const CarlaRecursiveMutexLocker cml0(graph.getCallbackLock());
     const CarlaRecursiveMutexLocker cml1(graph.getReorderMutex());
 
     graph.releaseResources();
@@ -1910,6 +1911,7 @@ void PatchbayGraph::setBufferSize(const uint32_t bufferSize)
 
 void PatchbayGraph::setSampleRate(const double sampleRate)
 {
+    const CarlaRecursiveMutexLocker cml0(graph.getCallbackLock());
     const CarlaRecursiveMutexLocker cml1(graph.getReorderMutex());
 
     graph.releaseResources();
